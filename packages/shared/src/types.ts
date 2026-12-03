@@ -58,6 +58,11 @@ export interface RepositoryInput {
    * and group. Null when no goal is set.
    */
   coverageGoal?: number | null;
+  /**
+   * Link for a ticket key found in a known-bug test, with `{key}` where the key
+   * goes, e.g. `https://example.atlassian.net/browse/{key}`. Null for plain text.
+   */
+  ticketUrlTemplate?: string | null;
   apps: AppInput[];
 }
 
@@ -207,6 +212,57 @@ export interface TestResults {
   skipped: number;
   todo: number;
   testCases: TestCaseResult[];
+  /**
+   * Tests written to fail until a known bug is fixed (`it.fails`, `it.failing`,
+   * Playwright `test.fail`), found in the app's source and matched to these
+   * results. Runners report them as passed, so they are counted in `passed`.
+   * Absent on runs recorded before known bugs were tracked.
+   */
+  knownBugs?: KnownBugTest[];
+}
+
+/** Which runner's expected-failure marker declared the test. */
+export type KnownBugRunner = "vitest" | "jest" | "playwright";
+
+/**
+ * - failing-as-expected: the bug is still there.
+ * - now-passing: the runner failed the test because it passed, so the bug looks
+ *   fixed; switch the marker to a plain test.
+ * - failed: the runner failed it for another reason.
+ * - skipped: the test was skipped or filtered out.
+ * - not-run: no result matched (QA Buddy does not run Playwright suites, or the
+ *   app's tests did not produce a report).
+ */
+export type KnownBugState = "failing-as-expected" | "now-passing" | "failed" | "skipped" | "not-run";
+
+export interface KnownBugTest {
+  /** Repository-relative path. */
+  filePath: string;
+  line: number;
+  runner: KnownBugRunner;
+  /** The title as written; `${…}` marks an interpolated part. */
+  name: string;
+  /** Enclosing describe titles, outermost first. */
+  ancestorTitles: string[];
+  /** Ticket keys such as IDV-500, from the title and the comment above the test. */
+  ticketKeys: string[];
+  /** The comment directly above the test, if any. */
+  comment: string | null;
+  /** `.each` or an interpolated title: one source test can match several results. */
+  parameterized: boolean;
+  state: KnownBugState;
+  /** How many test results this source test matched. */
+  matchedResults: number;
+}
+
+/** The latest known-bug list for one app, from its most recent run of a GitHub ref. */
+export interface KnownBugSnapshot {
+  repositoryId: string;
+  appName: string;
+  runId: string | null;
+  resolvedSha: string | null;
+  capturedAt: string;
+  tests: KnownBugTest[];
 }
 
 export interface AppRun {
@@ -276,6 +332,7 @@ export interface Repository {
   environmentAllowlist: string[];
   autoDetect: boolean;
   coverageGoal: number | null;
+  ticketUrlTemplate: string | null;
   apps: AppConfiguration[];
   createdAt: string;
   updatedAt: string;
