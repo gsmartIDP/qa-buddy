@@ -7,9 +7,15 @@ import {
   appGroupInputSchema,
   appGroupOrderSchema,
   appGroupPatchSchema,
+  buildMovementSeries,
+  compareAll,
   coverageExportQuerySchema,
   coverageFileQuerySchema,
   coverageMetricNames,
+  coverageMovementQuerySchema,
+  coverageNoteInputSchema,
+  movementWindowRange,
+  summarizeMovement,
   formatLineRanges,
   type CoverageExportRow,
   repositoryInputSchema,
@@ -355,6 +361,84 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       return { entries: database.listCoverageHistory(request.params.repositoryId) };
     }
   );
+
+  app.get<{ Params: { repositoryId: string }; Querystring: Record<string, string | undefined> }>(
+    "/api/repositories/:repositoryId/coverage/movement",
+    async (request, reply) => {
+      const repository = database.getRepository(request.params.repositoryId);
+      if (!repository) {
+        return reply.code(404).send({ error: "Repository not found" });
+      }
+      const parsed = coverageMovementQuerySchema.safeParse(request.query);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: issueMessage(parsed.error) });
+      }
+      const { window, metric, group: groupName } = parsed.data;
+      const appGroups = database.listAppGroups(repository.id);
+      const group = groupName ? appGroups.find((candidate) => candidate.name.toLowerCase() === groupName.toLowerCase()) : null;
+      if (groupName && !group) {
+        return reply.code(404).send({ error: `No app group named "${groupName}"` });
+      }
+      const series = buildMovementSeries(database.listCoverageHistory(repository.id), metric, repository.defaultRef);
+      const range = movementWindowRange(series, window);
+      const notes = database.listCoverageNotes(repository.id);
+      const all = range ? compareAll(series, range.from, range.to, notes) : [];
+      const inGroup = (names: string[]) => {
+        const wanted = new Set(names.map((name) => name.toLowerCase()));
+        return all.filter((movement) => wanted.has(movement.appName.toLowerCase()));
+      };
+      const grouped = new Set(appGroups.flatMap((candidate) => candidate.appNames.map((name) => name.toLowerCase())));
+      const apps = group ? inGroup(group.appNames) : all;
+      return {
+        ref: repository.defaultRef,
+        metric,
+        window,
+        from: range ? new Date(range.from).toISOString() : null,
+        to: range ? new Date(range.to).toISOString() : null,
+        summary: summarizeMovement(apps),
+        groups: [
+          ...appGroups.map((candidate) => ({ name: candidate.name, summary: summarizeMovement(inGroup(candidate.appNames)) })),
+          { name: "Not in a group", summary: summarizeMovement(all.filter((movement) => !grouped.has(movement.appName.toLowerCase()))) }
+        ],
+        apps
+      };
+    }
+  );
+
+  app.get<{ Params: { repositoryId: string } }>(
+    "/api/repositories/:repositoryId/coverage/notes",
+    async (request, reply) => {
+      if (!database.getRepository(request.params.repositoryId)) {
+        return reply.code(404).send({ error: "Repository not found" });
+      }
+      return { notes: database.listCoverageNotes(request.params.repositoryId) };
+    }
+  );
+
+  app.post<{ Params: { repositoryId: string } }>(
+    "/api/repositories/:repositoryId/coverage/notes",
+    async (request, reply) => {
+      if (!database.getRepository(request.params.repositoryId)) {
+        return reply.code(404).send({ error: "Repository not found" });
+      }
+      const parsed = coverageNoteInputSchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.code(400).send({ error: issueMessage(parsed.error) });
+      }
+      const note = database.createCoverageNote(request.params.repositoryId, parsed.data);
+      if (!note) {
+        return reply.code(400).send({ error: `No recorded coverage for ${parsed.data.appName} in one of those runs` });
+      }
+      return reply.code(201).send({ note });
+    }
+  );
+
+  app.delete<{ Params: { noteId: string } }>("/api/coverage-notes/:noteId", async (request, reply) => {
+    if (!database.deleteCoverageNote(request.params.noteId)) {
+      return reply.code(404).send({ error: "Note not found" });
+    }
+    return reply.code(204).send();
+  });
 
   app.get<{ Params: { repositoryId: string }; Querystring: Record<string, string | undefined> }>(
     "/api/repositories/:repositoryId/coverage/files/export",

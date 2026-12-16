@@ -11,6 +11,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api";
 import { CoverageTable } from "../components/CoverageTable";
 import { CoverageTrends } from "../components/CoverageTrends";
+import { MovementSummary } from "../components/MovementSummary";
 import { Loading } from "../components/Loading";
 import { StatusBadge } from "../components/StatusBadge";
 import { Icon } from "../components/Icon";
@@ -250,6 +251,7 @@ export function RepositoryDetailPage() {
         <div className="heading-actions">
           <Link to={`/repositories/${repository.id}/coverage`} className="button button-secondary"><Icon name="coverage" size={16} />Coverage gaps</Link>
           <Link to={`/repositories/${repository.id}/known-bugs`} className="button button-secondary"><Icon name="shield" size={16} />Known bugs</Link>
+          <Link to={`/repositories/${repository.id}/movement`} className="button button-secondary"><Icon name="activity" size={16} />Movement</Link>
           <Link to={`/repositories/${repository.id}/slices`} className="button button-secondary"><span aria-hidden="true">🍕</span>Slices</Link>
           <Link to={`/repositories/${repository.id}/edit`} className="button button-secondary"><Icon name="settings" size={16} />Edit configuration</Link>
           <button type="button" className="button button-danger" onClick={deleteRepository}>Delete</button>
@@ -508,6 +510,7 @@ export function RepositoryDetailPage() {
         </form>
       </section>
 
+      <MovementSummary repositoryId={repository.id} refreshKey={repository.latestCompletedRun?.id ?? null} />
       <CoverageTrends repositoryId={repository.id} repositoryName={repository.name} groups={repository.appGroups} goal={repository.coverageGoal} refreshKey={repository.latestCompletedRun?.id ?? null} />
 
       {repository.latestRun && (

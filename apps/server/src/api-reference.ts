@@ -53,6 +53,24 @@ export const apiEndpoints: ApiEndpoint[] = [
   { method: "GET", path: "/api/repositories/:repositoryId/coverage/history", summary: "Per-app coverage and test counts for every completed run." },
   {
     method: "GET",
+    path: "/api/repositories/:repositoryId/coverage/movement",
+    summary:
+      "Which apps lost coverage over a period, from runs of the default ref only: per app the change in percentage points and in uncovered units, the likely cause (untested-growth, growth-and-tests-lost, tests-lost, size-jump) and whether saved notes explain it, plus totals per app group. Slipping means down at least 0.1 points with at least 5 more uncovered units; summary.sizeJumps counts unexplained size jumps apart from summary.slipping and summary.addedUncovered.",
+    query: {
+      window: "run (since the previous run) | 7d (default) | 30d | 90d | all",
+      metric: "lines (default) | statements | functions | branches",
+      group: "Only apps in this app group, by name"
+    }
+  },
+  { method: "GET", path: "/api/repositories/:repositoryId/coverage/notes", summary: "Saved explanations of coverage drops, newest first." },
+  {
+    method: "POST",
+    path: "/api/repositories/:repositoryId/coverage/notes",
+    summary: "Explain a coverage drop. Body: { appName, fromRunId, toRunId, note }, where the runs bound the drop (slipFrom and slipTo from the movement endpoint)."
+  },
+  { method: "DELETE", path: "/api/coverage-notes/:noteId", summary: "Delete a coverage note." },
+  {
+    method: "GET",
     path: "/api/repositories/:repositoryId/coverage/files",
     summary: "Per-file coverage from the snapshots, weakest first, paged (at most 1000 per page).",
     query: {
