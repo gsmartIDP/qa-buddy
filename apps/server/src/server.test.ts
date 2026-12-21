@@ -247,6 +247,59 @@ describe("repository API", () => {
     expect(missing.statusCode).toBe(404);
   });
 
+  it("reports coverage movement per app and group, and explains drops with notes", async () => {
+    const created = await app.inject({ method: "POST", url: "/api/repositories", payload: input });
+    const repositoryId = created.json().repository.id as string;
+    const runWith = (covered: number, total: number, recordedAt: string) => {
+      const run = database.createRun(repositoryId);
+      database.claimNextRun();
+      database.finishAppRun(run.appRuns[0]!.id, {
+        status: "passed",
+        exitCode: 0,
+        coverage: { lines: { covered, total, percent: (covered / total) * 100 }, statements: null, functions: null, branches: null }
+      });
+      database.updateRun(run.id, { status: "passed", finished: true });
+      database.connection.prepare("UPDATE coverage_history SET recorded_at = ? WHERE run_id = ?").run(recordedAt, run.id);
+      return run;
+    };
+    const before = runWith(80, 100, "2026-11-01T12:00:00.000Z");
+    const after = runWith(80, 160, "2026-11-05T12:00:00.000Z");
+    await app.inject({ method: "POST", url: `/api/repositories/${repositoryId}/app-groups`, payload: { name: "Web team", appNames: ["app"] } });
+
+    const movement = await app.inject({ method: "GET", url: `/api/repositories/${repositoryId}/coverage/movement?window=all&group=web%20team` });
+    expect(movement.statusCode).toBe(200);
+    const body = movement.json();
+    expect(body).toMatchObject({ ref: "main", metric: "lines", window: "all", to: "2026-11-05T12:00:00.000Z", summary: { slipping: 1, addedUncovered: 60 } });
+    expect(body.apps).toMatchObject([{ appName: "App", kind: "slipping", cause: "untested-growth", slipFrom: { runId: before.id }, slipTo: { runId: after.id } }]);
+    expect(body.groups).toMatchObject([{ name: "Web team", summary: { slipping: 1 } }, { name: "Not in a group", summary: { apps: 0 } }]);
+
+    const saved = await app.inject({
+      method: "POST",
+      url: `/api/repositories/${repositoryId}/coverage/notes`,
+      payload: { appName: "App", fromRunId: before.id, toRunId: after.id, note: "Generated client added, IDP-7" }
+    });
+    expect(saved.statusCode).toBe(201);
+    const explained = await app.inject({ method: "GET", url: `/api/repositories/${repositoryId}/coverage/movement?window=all` });
+    expect(explained.json()).toMatchObject({ summary: { slipping: 0, explained: 1 }, apps: [{ explained: true }] });
+
+    const notes = await app.inject({ method: "GET", url: `/api/repositories/${repositoryId}/coverage/notes` });
+    expect(notes.json().notes).toMatchObject([{ appName: "App", note: "Generated client added, IDP-7" }]);
+    const noteId = notes.json().notes[0].id as string;
+    expect((await app.inject({ method: "DELETE", url: `/api/coverage-notes/${noteId}` })).statusCode).toBe(204);
+    expect((await app.inject({ method: "DELETE", url: `/api/coverage-notes/${noteId}` })).statusCode).toBe(404);
+
+    const unknownRun = await app.inject({
+      method: "POST",
+      url: `/api/repositories/${repositoryId}/coverage/notes`,
+      payload: { appName: "App", fromRunId: "nope", toRunId: after.id, note: "x" }
+    });
+    expect(unknownRun.statusCode).toBe(400);
+    const empty = await app.inject({ method: "POST", url: `/api/repositories/${repositoryId}/coverage/notes`, payload: { appName: "App", fromRunId: before.id, toRunId: after.id, note: " " } });
+    expect(empty.statusCode).toBe(400);
+    expect((await app.inject({ method: "GET", url: `/api/repositories/${repositoryId}/coverage/movement?window=1y` })).statusCode).toBe(400);
+    expect((await app.inject({ method: "GET", url: `/api/repositories/${repositoryId}/coverage/movement?group=Nobody` })).statusCode).toBe(404);
+  });
+
   it("stops a run on request and refuses to stop a finished one", async () => {
     const created = await app.inject({ method: "POST", url: "/api/repositories", payload: input });
     const repositoryId = created.json().repository.id as string;

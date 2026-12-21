@@ -214,6 +214,21 @@ Filter by app, state, or whether a test has a ticket, search titles, paths, tick
 
 Like coverage, each app keeps one list, replaced by its next run of a GitHub ref; local working tree runs show their known bugs in the run's results but never replace the list. Apps that run without known-bug tests clear their entries. Ticket keys come from text, so a placeholder such as `IDV-TBD` counts as no ticket, and common look-alikes (`UTF-8`, `SHA-256`) are ignored.
 
+## Coverage movement
+
+The coverage trend shows levels; **Movement** shows what changed, so one app losing coverage stands out without reading a crowded chart. Open it from the repository page, which also shows a one-line summary of the last 7 days. It compares runs of the repository's default ref only: runs against a local working tree, with uncommitted changes, or on other refs are left out.
+
+- **Scope tiles** give each app group (and the apps in no group) its weighted coverage, its change, and how many of its apps slipped. Select one to narrow the page.
+- **What moved** compares two moments (since the previous run, or the last 7, 30 or 90 days, or all history) and ranks apps that slipped by net new uncovered lines, so a big app losing a little outranks a tiny app losing a lot. An app is **slipping** when it drops at least 0.1 points and gains at least 5 uncovered lines (or statements, functions or branches, with that metric); smaller drops show as a small dip. Each slip gets a likely cause from its covered and total counts:
+  - **Untested growth**: more code, with less of it covered than before.
+  - **Growth and tests lost**: more code while covered code fell.
+  - **Tests lost**: covered code fell without matching growth.
+  - **Size jump**: the measured size changed by a quarter or more, and by at least 500. That usually means what is counted changed (coverage include or exclude settings), so size jumps are listed last and counted apart from slips.
+- **Explain this drop** saves a note against the runs where that app's uncovered code grew. Any period that includes those runs then shows the drop as explained and stops counting it. Ticket keys in a note link through the repository's ticket link. Notes keep the runs' SHAs and times, so they survive run pruning.
+- **Period by period** is a heatmap of every app by week (Monday start, UTC) or month. A row with repeated red is a habit rather than a blip; the last column counts slips in the latest six weeks. Select a cell to load that period above.
+
+The page keeps its scope, period and metric in the URL, so a link opens the same view.
+
 ## Slices: backend coverage by app
 
 A monorepo backend usually serves several frontends, so its overall coverage cannot tell you how well-tested any one app's backend is. A **slice** is the share of the backends that one frontend depends on, and QA Buddy measures and trends each one. Open **Slices** from the repository page.
@@ -327,6 +342,9 @@ curl -s "$BASE/api/repositories/$REPO/coverage/file?path=apps/idp-api-service/sr
 
 # Known-bug tests that look fixed (the test now passes), with their tickets.
 curl -s "$BASE/api/repositories/$REPO/known-bugs" | jq '[.snapshots[] | .appName as $app | .tests[] | select(.state == "now-passing") | {app: $app, tickets: .ticketKeys, at: "\(.filePath):\(.line)"}]'
+
+# Apps that slipped in the last 30 days, with the likely cause and the runs a note would cover.
+curl -s "$BASE/api/repositories/$REPO/coverage/movement?window=30d" | jq '.apps[] | select(.kind == "slipping" and (.explained | not)) | {app: .appName, cause, uncovered: .deltaUncovered, from: .slipFrom.runId, to: .slipTo.runId}'
 
 # Which slices (frontend apps) include a file, and the slice endpoints handled in it.
 curl -s "$BASE/api/repositories/$REPO/coverage/file?path=apps/idp-api-service/src/user/user.service.ts" | jq '.slices'

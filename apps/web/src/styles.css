@@ -799,3 +799,97 @@ details[open] > summary .slice-setup-title > svg { transform: rotate(90deg); }
 .known-bug-group th .count-badge { margin-left: 8px; }
 .known-bug-keys code { display: inline-block; margin: 0 4px 4px 0; }
 .known-bug-comment { display: block; margin-top: 6px; max-width: 60ch; color: #756f7c; font-size: 11px; white-space: pre-wrap; }
+
+/* Coverage movement */
+.movement-page {
+  --down: #b8414c; --up: #1f66bd;
+  --down-1: #f9dcdb; --down-2: #f2a3a3; --down-3: #e05e60; --down-4: #a92a32;
+  --up-1: #dbeafd; --up-2: #9dc8f7; --up-3: #4f99eb; --up-4: #1757ac;
+  --flat: #ededf2;
+}
+.movement-page .page-heading h1 { max-width: 30ch; }
+.movement-page .page-heading p strong { color: var(--text); }
+.movement-controls { display: flex; flex-wrap: wrap; gap: 10px 14px; margin: -8px 0 18px; }
+.movement-controls .filter-tabs { flex-wrap: wrap; }
+.movement-scopes { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.movement-scope { display: grid; gap: 2px; text-align: left; padding: 12px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 11px; box-shadow: var(--shadow); font-size: 12px; font-weight: 700; color: var(--text); }
+.movement-scope strong { font-size: 22px; letter-spacing: -.04em; font-weight: 800; }
+.movement-scope .muted, .movement-scope-alert { font-size: 11px; font-weight: 600; }
+.movement-scope-alert { color: var(--down); }
+.movement-scope[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-deep); box-shadow: inset 0 0 0 1px var(--accent); }
+.movement-scope:hover { border-color: #c5b7e5; }
+.movement-help { margin: 0; max-width: 520px; font-size: 12px; line-height: 1.7; }
+.detail-section > .movement-help { padding: 0 25px 14px; max-width: none; }
+.movement-columns, .movement-row { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(120px, 1.1fr) 80px minmax(120px, 1fr) 110px; gap: 6px 18px; align-items: center; padding: 14px 25px; }
+.movement-columns { padding-block: 9px; background: var(--surface-raised); border-block: 1px solid var(--border-soft); color: var(--faint); font-size: 11px; font-weight: 700; }
+.movement-list { list-style: none; margin: 0; padding: 0; }
+.movement-row { border-bottom: 1px solid var(--border-soft); }
+.movement-row.is-explained { opacity: .6; }
+.movement-row.is-focused { background: var(--accent-deep); }
+.movement-name strong { font-size: 14px; overflow-wrap: anywhere; }
+.movement-group { padding: 0 6px; margin-left: 6px; vertical-align: 1px; }
+.movement-name p { margin: 3px 0 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.movement-chip { display: inline-block; margin-right: 6px; padding: 0 8px; border: 1px solid currentColor; border-radius: 999px; font-size: 11px; font-weight: 700; line-height: 18px; }
+.movement-chip.down { color: var(--down); }
+.movement-chip.jump { color: var(--accent); }
+.movement-chip.up { color: var(--up); }
+.movement-chip.neutral, .movement-chip.explained { color: var(--muted); }
+.movement-level { display: grid; gap: 2px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.movement-track { position: relative; height: 18px; }
+.movement-track::before { content: ""; position: absolute; inset: 7px 0 auto; height: 4px; border-radius: 4px; background: var(--border); }
+.movement-shift { position: absolute; top: 7px; height: 4px; }
+.movement-shift.down { background: var(--down); }
+.movement-shift.up { background: var(--up); }
+.movement-from, .movement-to { position: absolute; top: 3px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; }
+.movement-from { border: 2px solid var(--muted); background: var(--surface); }
+.movement-to { background: var(--text); box-shadow: 0 0 0 2px var(--surface); }
+.movement-delta { font-weight: 800; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--muted); }
+.movement-delta.down { color: var(--down); }
+.movement-delta.up { color: var(--up); }
+.movement-uncovered { display: grid; grid-template-columns: minmax(0, 1fr) 56px; gap: 8px; align-items: center; font-weight: 700; font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; }
+.movement-bar { position: relative; height: 12px; }
+.movement-bar::before { content: ""; position: absolute; left: 50%; top: -3px; bottom: -3px; width: 1px; background: var(--border); }
+.movement-bar span { position: absolute; top: 0; bottom: 0; }
+.movement-bar .added { background: var(--down); border-radius: 0 4px 4px 0; }
+.movement-bar .removed { background: var(--up); border-radius: 4px 0 0 4px; }
+.movement-spark { width: 100%; height: 30px; display: block; }
+.movement-spark rect { fill: var(--accent-deep); }
+.movement-spark polyline { fill: none; stroke: var(--text); stroke-width: 1.5; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.movement-notes { grid-column: 1 / -1; display: grid; gap: 6px; justify-items: start; font-size: 12px; }
+.movement-note { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+.movement-note-form { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; max-width: 720px; }
+.movement-note-form input { flex: 1 1 280px; min-height: 33px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
+.movement-more { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 14px 25px; font-size: 12px; font-weight: 600; }
+.movement-heat { display: grid; gap: 3px; padding: 4px 25px 16px; width: max-content; min-width: 100%; }
+.movement-heat-row { display: contents; }
+.movement-heat-label { align-self: end; color: var(--faint); font-size: 11px; font-weight: 700; text-align: center; white-space: nowrap; }
+.movement-heat-label.end { white-space: normal; text-align: right; line-height: 1.3; }
+.movement-heat-app { align-self: center; padding-right: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 700; }
+.movement-heat-count { align-self: center; text-align: right; white-space: nowrap; color: var(--muted); font-size: 12px; font-weight: 700; }
+.movement-heat-count.alert { color: var(--down); }
+.movement-cell { position: relative; display: inline-block; height: 26px; padding: 0; border: 0; border-radius: 4px; background: var(--flat); }
+.movement-heat .movement-cell:not(:disabled):hover, .movement-cell.selected { outline: 2px solid var(--text); outline-offset: 1px; }
+.movement-cell:disabled { cursor: default; }
+.movement-cell.down-1 { background: var(--down-1); } .movement-cell.down-2 { background: var(--down-2); }
+.movement-cell.down-3 { background: var(--down-3); } .movement-cell.down-4 { background: var(--down-4); }
+.movement-cell.up-1 { background: var(--up-1); } .movement-cell.up-2 { background: var(--up-2); }
+.movement-cell.up-3 { background: var(--up-3); } .movement-cell.up-4 { background: var(--up-4); }
+.movement-cell.new { background: none; box-shadow: inset 0 0 0 2px var(--accent); }
+.movement-cell.untracked { background: none; box-shadow: inset 0 0 0 1px var(--border); }
+.movement-cell.dip::after { content: ""; position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; border-radius: 50%; background: var(--down); }
+.movement-cell.explained { background-image: repeating-linear-gradient(135deg, transparent 0 3px, #ffffffb0 3px 5px); }
+.movement-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; padding: 0 25px 20px; color: var(--muted); font-size: 11px; font-weight: 600; }
+.movement-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.movement-legend-ramp { gap: 2px !important; }
+.movement-legend .movement-cell { width: 20px; height: 13px; border-radius: 3px; }
+.movement-footnote { margin: 14px 2px 0; font-size: 12px; line-height: 1.7; }
+.movement-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin-top: 24px; padding: 14px 25px; }
+.movement-summary p { flex: 1 1 280px; margin: 0; font-size: 13px; color: var(--muted); }
+.movement-summary p strong { color: var(--text); }
+.movement-summary.has-slips p strong { color: #b8414c; }
+@media (max-width: 760px) {
+  .movement-columns { display: none; }
+  .movement-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name name" "level delta" "bar spark" "notes notes"; padding-inline: 18px; }
+  .movement-name { grid-area: name; } .movement-level { grid-area: level; } .movement-delta { grid-area: delta; }
+  .movement-uncovered { grid-area: bar; } .movement-row > .movement-spark { grid-area: spark; width: 96px; } .movement-notes { grid-area: notes; }
+}

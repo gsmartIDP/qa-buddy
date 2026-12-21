@@ -16,6 +16,7 @@ import type {
   CoverageFileRow,
   CoverageHistoryEntry,
   CoverageMetricName,
+  CoverageNote,
   CoverageSnapshot,
   CoverageSummary,
   FileSliceMembership,
@@ -398,8 +399,63 @@ const migrations = [
   {
     version: 21,
     sql: "ALTER TABLE repositories ADD COLUMN ticket_url_template TEXT;"
+  },
+  {
+    version: 22,
+    // Why an app's coverage dropped, kept against the span of runs where its
+    // uncovered code grew. Run ids are not foreign keys, and their SHAs and
+    // times are copied in, so notes survive run pruning.
+    sql: `
+      CREATE TABLE coverage_notes (
+        id TEXT PRIMARY KEY,
+        repository_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+        app_name TEXT NOT NULL,
+        from_run_id TEXT NOT NULL,
+        from_sha TEXT,
+        from_recorded_at TEXT NOT NULL,
+        to_run_id TEXT NOT NULL,
+        to_sha TEXT,
+        to_recorded_at TEXT NOT NULL,
+        note TEXT NOT NULL,
+        author TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX coverage_notes_repository_idx ON coverage_notes(repository_id, app_name COLLATE NOCASE);
+    `
   }
 ] as const;
+
+interface CoverageNoteRow {
+  id: string;
+  repository_id: string;
+  app_name: string;
+  from_run_id: string;
+  from_sha: string | null;
+  from_recorded_at: string;
+  to_run_id: string;
+  to_sha: string | null;
+  to_recorded_at: string;
+  note: string;
+  author: string | null;
+  created_at: string;
+}
+
+function toCoverageNote(row: CoverageNoteRow): CoverageNote {
+  return {
+    id: row.id,
+    repositoryId: row.repository_id,
+    appName: row.app_name,
+    fromRunId: row.from_run_id,
+    fromSha: row.from_sha,
+    fromRecordedAt: row.from_recorded_at,
+    toRunId: row.to_run_id,
+    toSha: row.to_sha,
+    toRecordedAt: row.to_recorded_at,
+    note: row.note,
+    author: row.author,
+    createdAt: row.created_at
+  };
+}
 
 interface RepositoryRow {
   id: string;
@@ -1319,6 +1375,60 @@ export class QaBuddyDatabase {
       capturedAt: row.captured_at,
       tests: JSON.parse(row.tests_json) as KnownBugTest[]
     }));
+  }
+
+  listCoverageNotes(repositoryId: string): CoverageNote[] {
+    const rows = this.connection
+      .prepare("SELECT * FROM coverage_notes WHERE repository_id = ? ORDER BY to_recorded_at DESC, created_at DESC")
+      .all(repositoryId) as CoverageNoteRow[];
+    return rows.map(toCoverageNote);
+  }
+
+  /**
+   * Saves a note for one app between two of its recorded runs. Returns null
+   * when either run has no coverage history for that app.
+   */
+  createCoverageNote(
+    repositoryId: string,
+    input: { appName: string; fromRunId: string; toRunId: string; note: string; author?: string | null }
+  ): CoverageNote | null {
+    const lookup = this.connection.prepare(`
+      SELECT run_id, app_name, resolved_sha, recorded_at FROM coverage_history
+      WHERE repository_id = ? AND run_id = ? AND app_name = ? COLLATE NOCASE
+    `);
+    const from = lookup.get(repositoryId, input.fromRunId, input.appName) as
+      | { run_id: string; app_name: string; resolved_sha: string | null; recorded_at: string }
+      | undefined;
+    const to = lookup.get(repositoryId, input.toRunId, input.appName) as typeof from;
+    if (!from || !to) return null;
+    const [first, last] = from.recorded_at <= to.recorded_at ? [from, to] : [to, from];
+    const id = randomUUID();
+    this.connection
+      .prepare(`
+        INSERT INTO coverage_notes(
+          id, repository_id, app_name, from_run_id, from_sha, from_recorded_at,
+          to_run_id, to_sha, to_recorded_at, note, author, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        id,
+        repositoryId,
+        last.app_name,
+        first.run_id,
+        first.resolved_sha,
+        first.recorded_at,
+        last.run_id,
+        last.resolved_sha,
+        last.recorded_at,
+        input.note,
+        input.author ?? null,
+        now()
+      );
+    return toCoverageNote(this.connection.prepare("SELECT * FROM coverage_notes WHERE id = ?").get(id) as CoverageNoteRow);
+  }
+
+  deleteCoverageNote(id: string): boolean {
+    return this.connection.prepare("DELETE FROM coverage_notes WHERE id = ?").run(id).changes > 0;
   }
 
   listCoverageHistory(repositoryId: string): CoverageHistoryEntry[] {

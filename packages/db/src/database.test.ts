@@ -268,6 +268,39 @@ describe("QaBuddyDatabase", () => {
     expect(database.listCoverageHistory(repository.id)).toEqual([]);
   });
 
+  it("saves coverage notes in run order, keeps them after pruning and drops them with the repository", () => {
+    const repository = database.createRepository(input);
+    const first = finishRunWithCoverage(repository.id, "passed", 8);
+    const second = finishRunWithCoverage(repository.id, "passed", 6);
+
+    const setRecordedAt = (runId: string, at: string) =>
+      database.connection.prepare("UPDATE coverage_history SET recorded_at = ? WHERE run_id = ?").run(at, runId);
+    setRecordedAt(first.id, "2026-11-01T12:00:00.000Z");
+    setRecordedAt(second.id, "2026-11-08T12:00:00.000Z");
+
+    // Given in reverse, the note still spans earliest to latest, under the recorded app name.
+    const note = database.createCoverageNote(repository.id, { appName: "web", fromRunId: second.id, toRunId: first.id, note: "New export without tests, IDP-12" })!;
+    expect(note).toMatchObject({
+      appName: "Web",
+      fromRunId: first.id,
+      fromRecordedAt: "2026-11-01T12:00:00.000Z",
+      toRunId: second.id,
+      toRecordedAt: "2026-11-08T12:00:00.000Z",
+      author: null
+    });
+
+    expect(database.createCoverageNote(repository.id, { appName: "Other", fromRunId: first.id, toRunId: second.id, note: "x" })).toBeNull();
+
+    database.pruneRuns(repository.id, 0);
+    expect(database.listCoverageNotes(repository.id)).toEqual([note]);
+    expect(database.deleteCoverageNote(note.id)).toBe(true);
+    expect(database.deleteCoverageNote(note.id)).toBe(false);
+
+    database.createCoverageNote(repository.id, { appName: "Web", fromRunId: first.id, toRunId: second.id, note: "kept" });
+    database.deleteRepository(repository.id);
+    expect(database.listCoverageNotes(repository.id)).toEqual([]);
+  });
+
   it("backfills coverage history from runs completed before the table existed", () => {
     const repository = database.createRepository(input);
     const run = finishRunWithCoverage(repository.id, "passed", 7);

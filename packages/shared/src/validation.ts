@@ -1,5 +1,6 @@
 import path from "node:path";
 import { z } from "zod";
+import { movementWindows } from "./coverage-movement.js";
 
 const githubUrlPattern = /^https:\/\/github\.com\/([^/?#]+)\/([^/?#]+?)(?:\.git)?\/?$/i;
 const environmentNamePattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -249,6 +250,20 @@ export const coverageFileQuerySchema = z.object({
   search: z.string().trim().min(1).max(200).optional(),
   limit: z.coerce.number().int().min(1).max(1_000).optional(),
   offset: z.coerce.number().int().min(0).optional()
+});
+
+/** Explains a coverage drop between two measured runs of one app. */
+export const coverageNoteInputSchema = z.object({
+  appName: z.string().trim().min(1).max(200),
+  fromRunId: z.string().trim().min(1).max(100),
+  toRunId: z.string().trim().min(1).max(100),
+  note: z.string().trim().min(1, "Add a note").max(2_000)
+});
+
+export const coverageMovementQuerySchema = z.object({
+  window: z.enum(movementWindows).default("7d"),
+  metric: z.enum(["lines", "statements", "functions", "branches"]).default("lines"),
+  group: z.string().trim().min(1).max(60).optional()
 });
 
 const appGroupName = z.string().trim().min(1, "Group name is required").max(60);

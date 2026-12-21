@@ -102,7 +102,11 @@ function renderPage(repository = repositoryFixture()) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const body = init?.method === "POST"
       ? { run: { id: "run-new" } }
-      : String(input).endsWith("/coverage/history") ? { entries: [] } : { repository };
+      : String(input).endsWith("/coverage/history")
+        ? { entries: [] }
+        : String(input).includes("/coverage/movement")
+          ? { summary: { apps: 0, fromPercent: null, toPercent: null, slipping: 0, explained: 0, improving: 0, sizeJumps: 0, addedUncovered: 0 }, apps: [] }
+          : { repository };
     return {
       ok: true,
       status: 200,
@@ -178,7 +182,7 @@ describe("repository app selection", () => {
     await user.click(screen.getByRole("button", { name: /Run 1 app/ }));
 
     await screen.findByText("Run queued");
-    await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => !String(url).endsWith("/coverage/history"))).toHaveLength(2));
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => !/\/coverage\/(history|movement)/.test(String(url)))).toHaveLength(2));
     const postRequest = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
     expect(JSON.parse(String(postRequest?.[1]?.body))).toEqual({
       ref: "main",

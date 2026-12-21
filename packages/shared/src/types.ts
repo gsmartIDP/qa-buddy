@@ -342,6 +342,27 @@ export interface Repository {
 }
 
 /**
+ * Why an app's coverage dropped, saved against the span of runs where its
+ * uncovered code grew. Run ids, SHAs and times are copied in so the note
+ * outlives run pruning.
+ */
+export interface CoverageNote {
+  id: string;
+  repositoryId: string;
+  appName: string;
+  fromRunId: string;
+  fromSha: string | null;
+  fromRecordedAt: string;
+  toRunId: string;
+  toSha: string | null;
+  toRecordedAt: string;
+  note: string;
+  /** Who wrote it; null until QA Buddy has sign-in. */
+  author: string | null;
+  createdAt: string;
+}
+
+/**
  * A saved, explicit selection of applications for one repository. Groups store
  * app names rather than ids because auto-detected apps have no stable rows.
  */
