@@ -21,6 +21,7 @@ import {
   type RepositoryDetail
 } from "@qa-buddy/shared";
 import { api } from "../api";
+import { CommitBreakdown } from "../components/CommitBreakdown";
 import { FileBreakdown } from "../components/FileBreakdown";
 import { Icon } from "../components/Icon";
 import { Loading } from "../components/Loading";
@@ -145,6 +146,7 @@ function MovementRow({
   focused,
   ticketUrlTemplate,
   repositoryId,
+  githubUrl,
   metric,
   onSave,
   onDelete
@@ -159,6 +161,7 @@ function MovementRow({
   focused: boolean;
   ticketUrlTemplate: string | null;
   repositoryId: string;
+  githubUrl: string;
   metric: CoverageMetricName;
   onSave: (movement: AppMovement, note: string) => Promise<void>;
   onDelete: (note: CoverageNote) => Promise<void>;
@@ -254,7 +257,18 @@ function MovementRow({
         </div>
       )}
       {movement.from && movement.from.runId !== movement.to.runId && (
-        <FileBreakdown repositoryId={repositoryId} appName={movement.appName} fromRunId={movement.from.runId} toRunId={movement.to.runId} metric={metric} />
+        <div className="movement-details">
+          <FileBreakdown repositoryId={repositoryId} appName={movement.appName} fromRunId={movement.from.runId} toRunId={movement.to.runId} metric={metric} />
+          <CommitBreakdown
+            repositoryId={repositoryId}
+            githubUrl={githubUrl}
+            ticketUrlTemplate={ticketUrlTemplate}
+            appName={movement.appName}
+            fromRunId={movement.from.runId}
+            toRunId={movement.to.runId}
+            metric={metric}
+          />
+        </div>
       )}
     </li>
   );
@@ -501,6 +515,7 @@ export function MovementPage() {
                       focused={focus === movement.appName}
                       ticketUrlTemplate={repository.ticketUrlTemplate}
                       repositoryId={repository.id}
+                      githubUrl={repository.githubUrl}
                       metric={metric}
                       onSave={saveNote}
                       onDelete={deleteNote}

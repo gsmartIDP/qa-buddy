@@ -372,6 +372,28 @@ export interface CoverageFileComparison {
   files: CoverageFileChange[];
 }
 
+/** A commit on the default ref, as fetched from GitHub. */
+export interface StoredCommit {
+  sha: string;
+  subject: string;
+  committedAt: string;
+  /** More than one for merge commits, whose files are not fetched. */
+  parentCount: number;
+  pullRequest: number | null;
+  ticketKeys: string[];
+  /** Repository-relative paths the commit touched; null when not fetched. */
+  files: string[] | null;
+  /** True when GitHub listed only part of the commit's files. */
+  filesTruncated: boolean;
+}
+
+/** The commits between two default-ref commits, oldest first. */
+export interface CommitRangeResult {
+  commits: StoredCommit[];
+  /** False when some of the range has not been fetched yet, or GitHub cut it short. */
+  complete: boolean;
+}
+
 /**
  * Why an app's coverage dropped, saved against the span of runs where its
  * uncovered code grew. Run ids, SHAs and times are copied in so the note

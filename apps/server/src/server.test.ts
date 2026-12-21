@@ -333,6 +333,55 @@ describe("repository API", () => {
     expect((await app.inject({ method: "GET", url: `/api/repositories/${repositoryId}/coverage/movement/files?app=App` })).statusCode).toBe(400);
   });
 
+  it("lists the commits between two runs that touched the app, ranked by the untested code in the files they touched", async () => {
+    const created = await app.inject({ method: "POST", url: "/api/repositories", payload: input });
+    const repositoryId = created.json().repository.id as string;
+    const file = (path: string, covered: number, total: number) => ({ path, lines: { covered, total, percent: null }, statements: null, functions: null, branches: null });
+    const measure = (sha: string, at: string, files: ReturnType<typeof file>[]) => {
+      const run = database.createRun(repositoryId);
+      database.claimNextRun();
+      database.updateRun(run.id, { resolvedSha: sha, dirty: false });
+      database.finishAppRun(run.appRuns[0]!.id, {
+        status: "passed",
+        exitCode: 0,
+        coverage: { lines: { covered: 1, total: 2, percent: 50 }, statements: null, functions: null, branches: null }
+      });
+      database.replaceCoverageSnapshot(repositoryId, "App", {
+        runId: run.id,
+        resolvedSha: sha,
+        coverageFormat: "istanbul-summary-json",
+        coveragePath: "coverage/coverage-summary.json",
+        summary: { lines: null, statements: null, functions: null, branches: null },
+        files,
+        requestedRef: "main"
+      });
+      database.updateRun(run.id, { status: "passed", finished: true });
+      database.connection.prepare("UPDATE coverage_history SET recorded_at = ? WHERE run_id = ?").run(at, run.id);
+      return run.id;
+    };
+    const from = measure("s1", "2026-12-01T00:00:00.000Z", [file("src/a.ts", 8, 10)]);
+    const to = measure("s2", "2026-12-02T00:00:00.000Z", [file("src/a.ts", 8, 10), file("src/export.ts", 0, 40)]);
+    const stored = (sha: string, subject: string, files: string[]) => ({
+      sha, subject, committedAt: "2026-12-01T12:00:00.000Z", parentCount: 1, pullRequest: 7, ticketKeys: ["IDP-7"], files, filesTruncated: false
+    });
+    database.saveCommits(repositoryId, [stored("c1", "[IDP-7] Add export (#7)", ["src/export.ts"]), stored("s2", "Docs (#8)", ["README.md"])]);
+    database.saveCommitRange(repositoryId, "s1", "s2", ["c1", "s2"], true);
+
+    const response = await app.inject({ method: "GET", url: `/api/repositories/${repositoryId}/coverage/movement/commits?app=App&from=${from}&to=${to}` });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      fromSha: "s1",
+      toSha: "s2",
+      complete: true,
+      fileHistory: true,
+      totalCommits: 2,
+      commits: [
+        { sha: "c1", pullRequest: 7, ticketKeys: ["IDP-7"], uncoveredInTouchedFiles: 40, filesGainingUncovered: [{ path: "src/export.ts", deltaUncovered: 40 }] },
+        { sha: "s2", uncoveredInTouchedFiles: 0 }
+      ]
+    });
+  });
+
   it("stops a run on request and refuses to stop a finished one", async () => {
     const created = await app.inject({ method: "POST", url: "/api/repositories", payload: input });
     const repositoryId = created.json().repository.id as string;

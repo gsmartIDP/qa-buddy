@@ -74,6 +74,18 @@ export const apiEndpoints: ApiEndpoint[] = [
       metric: "lines (default) | statements | functions | branches"
     }
   },
+  {
+    method: "GET",
+    path: "/api/repositories/:repositoryId/coverage/movement/commits",
+    summary:
+      "The commits between two runs of one app that touched it, with PR numbers and ticket keys from their subjects, the touched files that gained uncovered code, and any test or coverage config they changed (a likely measurement change). Commits come from GitHub, fetched by the worker after each default-ref run; complete is false while older ranges are still being fetched. Files that gained uncovered code need per-file history (fileHistory).",
+    query: {
+      app: "App name",
+      from: "Earlier run id",
+      to: "Later run id",
+      metric: "lines (default) | statements | functions | branches"
+    }
+  },
   { method: "GET", path: "/api/repositories/:repositoryId/coverage/notes", summary: "Saved explanations of coverage drops, newest first." },
   {
     method: "POST",
