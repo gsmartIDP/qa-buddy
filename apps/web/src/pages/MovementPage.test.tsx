@@ -46,12 +46,26 @@ const repository = {
   ]
 };
 
+const fileBreakdown = {
+  available: true,
+  historyStart: "2026-11-25T12:00:00.000Z",
+  from: { runId: "r1", resolvedSha: "sha-r1", capturedAt: "2026-11-25T12:00:00.000Z" },
+  to: { runId: "r2", resolvedSha: "sha-r2", capturedAt: "2026-12-03T12:00:00.000Z" },
+  newFiles: 6,
+  removedFiles: 0,
+  deltaTotal: 60,
+  deltaUncovered: 60,
+  bulkFolder: { folder: "apps/web/src/generated", newFiles: 6, removedFiles: 0, deltaTotal: 60 },
+  files: [{ path: "apps/web/src/generated/client.ts", kind: "new", before: null, after: { covered: 0, total: 60 }, deltaTotal: 60, deltaCovered: 0, deltaUncovered: 60 }]
+};
+
 function renderPage(initialNotes: CoverageNote[] = []) {
   let notes = initialNotes;
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     let body: unknown;
     if (url.endsWith("/coverage/history")) body = { entries: history };
+    else if (url.includes("/coverage/movement/files")) body = fileBreakdown;
     else if (url.endsWith("/coverage/notes") && init?.method === "POST") {
       const sent = JSON.parse(String(init.body)) as { appName: string; fromRunId: string; toRunId: string; note: string };
       const note: CoverageNote = {
@@ -130,6 +144,16 @@ describe("coverage movement page", () => {
     await within(screen.getByRole("list")).findByText("Explained");
     expect(headline()).toBe("Nothing slipped in the last 7 days");
     expect(screen.getByRole("link", { name: "IDP-42" }).getAttribute("href")).toBe("https://tickets.example/browse/IDP-42");
+  });
+
+  it("breaks a slip down by file for the runs being compared", async () => {
+    const { user, fetchMock } = renderPage();
+    await user.click(await screen.findByRole("button", { name: "Show files" }));
+
+    const request = fetchMock.mock.calls.map(([url]) => String(url)).find((url) => url.includes("/coverage/movement/files"))!;
+    expect(new URL(request, "http://localhost").searchParams.toString()).toBe("app=web&from=r1&to=r2&metric=lines");
+    expect((await screen.findByText("apps/web/src/generated/client.ts")).closest("tr")?.textContent).toContain("New file—0 of 60+60");
+    expect(screen.getByText(/Most of the size change is 6 new files/).textContent).toContain("apps/web/src/generated");
   });
 
   it("loads a week from the heatmap into the comparison", async () => {

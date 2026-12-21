@@ -893,3 +893,15 @@ details[open] > summary .slice-setup-title > svg { transform: rotate(90deg); }
   .movement-name { grid-area: name; } .movement-level { grid-area: level; } .movement-delta { grid-area: delta; }
   .movement-uncovered { grid-area: bar; } .movement-row > .movement-spark { grid-area: spark; width: 96px; } .movement-notes { grid-area: notes; }
 }
+.file-breakdown { grid-column: 1 / -1; display: grid; gap: 8px; justify-items: start; font-size: 12px; }
+.file-breakdown-body { display: grid; gap: 8px; width: 100%; }
+.file-breakdown-body p { margin: 0; line-height: 1.7; }
+.file-breakdown-bulk { padding: 8px 12px; border-radius: 8px; background: var(--accent-deep); color: var(--text); }
+.file-breakdown-table td { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.file-breakdown-table td:first-child { white-space: normal; }
+.file-kind { font-weight: 700; color: var(--muted); }
+.file-kind.new, .file-kind.grew, .file-kind.lost-coverage { color: #b8414c; }
+.file-kind.improved { color: #1f66bd; }
+.file-breakdown-table .file-up { color: #b8414c; font-weight: 700; }
+.file-breakdown-table .file-down { color: #1f66bd; font-weight: 700; }
+@media (max-width: 760px) { .file-breakdown { grid-area: auto; grid-column: 1 / -1; } }

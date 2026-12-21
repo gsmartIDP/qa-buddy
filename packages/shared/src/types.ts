@@ -341,6 +341,37 @@ export interface Repository {
   latestCompletedRun: RunSummary | null;
 }
 
+/** A file's four coverage counts at one run. */
+export interface CoverageFileCounts {
+  lines: CoverageMetric | null;
+  statements: CoverageMetric | null;
+  functions: CoverageMetric | null;
+  branches: CoverageMetric | null;
+}
+
+/** One file whose counts differ between two runs; null means absent at that run. */
+export interface CoverageFileChange {
+  path: string;
+  before: CoverageFileCounts | null;
+  after: CoverageFileCounts | null;
+}
+
+/** An app run whose per-file coverage is kept. */
+export interface CoverageFileRun {
+  runId: string;
+  resolvedSha: string | null;
+  capturedAt: string;
+}
+
+export interface CoverageFileComparison {
+  /** Null when file history does not reach back to the starting run. */
+  from: CoverageFileRun | null;
+  to: CoverageFileRun | null;
+  /** When this app's file history begins, or null when it has none. */
+  historyStart: string | null;
+  files: CoverageFileChange[];
+}
+
 /**
  * Why an app's coverage dropped, saved against the span of runs where its
  * uncovered code grew. Run ids, SHAs and times are copied in so the note

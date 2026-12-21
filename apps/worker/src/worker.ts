@@ -216,7 +216,8 @@ export class QaBuddyWorker {
         coverageFormat: result.coverageFormat!,
         coveragePath: result.coveragePath ?? null,
         summary: result.coverage!,
-        files: result.coverageFiles
+        files: result.coverageFiles,
+        requestedRef: run.requestedRef
       });
       logger.line(`Updated the ${appRun.name} coverage snapshot with ${result.coverageFiles.length} files`);
     } catch (error) {
