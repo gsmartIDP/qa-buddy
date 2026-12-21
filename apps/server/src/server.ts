@@ -9,7 +9,9 @@ import {
   appGroupPatchSchema,
   buildMovementSeries,
   compareAll,
+  fileMovement,
   coverageExportQuerySchema,
+  coverageFileMovementQuerySchema,
   coverageFileQuerySchema,
   coverageMetricNames,
   coverageMovementQuerySchema,
@@ -401,6 +403,30 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
           { name: "Not in a group", summary: summarizeMovement(all.filter((movement) => !grouped.has(movement.appName.toLowerCase()))) }
         ],
         apps
+      };
+    }
+  );
+
+  app.get<{ Params: { repositoryId: string }; Querystring: Record<string, string | undefined> }>(
+    "/api/repositories/:repositoryId/coverage/movement/files",
+    async (request, reply) => {
+      if (!database.getRepository(request.params.repositoryId)) {
+        return reply.code(404).send({ error: "Repository not found" });
+      }
+      const parsed = coverageFileMovementQuerySchema.safeParse(request.query);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: issueMessage(parsed.error) });
+      }
+      const { app: appName, from, to, metric } = parsed.data;
+      const comparison = database.compareCoverageFiles(request.params.repositoryId, appName, from, to);
+      return {
+        app: appName,
+        metric,
+        from: comparison.from,
+        to: comparison.to,
+        historyStart: comparison.historyStart,
+        available: comparison.from !== null && comparison.to !== null,
+        ...fileMovement(comparison.files, metric)
       };
     }
   );

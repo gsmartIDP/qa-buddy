@@ -62,6 +62,18 @@ export const apiEndpoints: ApiEndpoint[] = [
       group: "Only apps in this app group, by name"
     }
   },
+  {
+    method: "GET",
+    path: "/api/repositories/:repositoryId/coverage/movement/files",
+    summary:
+      "One app's coverage change between two runs, file by file: new, removed, grew (untested growth), lost-coverage, improved or changed, most new uncovered code first. bulkFolder names a folder whose added or removed files carry at least half the size change, usually a sign that what is counted changed. available is false when per-file history (kept from default-ref runs; every run for 90 days, then weekly) does not reach a run.",
+    query: {
+      app: "App name",
+      from: "Earlier run id, such as from.runId from the movement endpoint",
+      to: "Later run id",
+      metric: "lines (default) | statements | functions | branches"
+    }
+  },
   { method: "GET", path: "/api/repositories/:repositoryId/coverage/notes", summary: "Saved explanations of coverage drops, newest first." },
   {
     method: "POST",

@@ -21,6 +21,7 @@ import {
   type RepositoryDetail
 } from "@qa-buddy/shared";
 import { api } from "../api";
+import { FileBreakdown } from "../components/FileBreakdown";
 import { Icon } from "../components/Icon";
 import { Loading } from "../components/Loading";
 
@@ -143,6 +144,8 @@ function MovementRow({
   notes,
   focused,
   ticketUrlTemplate,
+  repositoryId,
+  metric,
   onSave,
   onDelete
 }: {
@@ -155,6 +158,8 @@ function MovementRow({
   notes: CoverageNote[];
   focused: boolean;
   ticketUrlTemplate: string | null;
+  repositoryId: string;
+  metric: CoverageMetricName;
   onSave: (movement: AppMovement, note: string) => Promise<void>;
   onDelete: (note: CoverageNote) => Promise<void>;
 }) {
@@ -247,6 +252,9 @@ function MovementRow({
           )}
           {error && <p className="inline-error" role="alert">{error}</p>}
         </div>
+      )}
+      {movement.from && movement.from.runId !== movement.to.runId && (
+        <FileBreakdown repositoryId={repositoryId} appName={movement.appName} fromRunId={movement.from.runId} toRunId={movement.to.runId} metric={metric} />
       )}
     </li>
   );
@@ -492,6 +500,8 @@ export function MovementPage() {
                       notes={notesFor(movement)}
                       focused={focus === movement.appName}
                       ticketUrlTemplate={repository.ticketUrlTemplate}
+                      repositoryId={repository.id}
+                      metric={metric}
                       onSave={saveNote}
                       onDelete={deleteNote}
                     />

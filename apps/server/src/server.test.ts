@@ -300,6 +300,39 @@ describe("repository API", () => {
     expect((await app.inject({ method: "GET", url: `/api/repositories/${repositoryId}/coverage/movement?group=Nobody` })).statusCode).toBe(404);
   });
 
+  it("breaks an app's coverage change down by file between two runs", async () => {
+    const created = await app.inject({ method: "POST", url: "/api/repositories", payload: input });
+    const repositoryId = created.json().repository.id as string;
+    const file = (path: string, covered: number, total: number) => ({ path, lines: { covered, total, percent: null }, statements: null, functions: null, branches: null });
+    const capture = (runId: string, files: ReturnType<typeof file>[]) =>
+      database.replaceCoverageSnapshot(repositoryId, "App", {
+        runId,
+        resolvedSha: `sha-${runId}`,
+        coverageFormat: "istanbul-summary-json",
+        coveragePath: "coverage/coverage-summary.json",
+        summary: { lines: null, statements: null, functions: null, branches: null },
+        files,
+        requestedRef: "main"
+      });
+    capture("r1", [file("src/a.ts", 8, 10)]);
+    capture("r2", [file("src/a.ts", 8, 10), file("src/export.ts", 0, 40)]);
+
+    const response = await app.inject({ method: "GET", url: `/api/repositories/${repositoryId}/coverage/movement/files?app=app&from=r1&to=r2` });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      available: true,
+      metric: "lines",
+      from: { runId: "r1", resolvedSha: "sha-r1" },
+      to: { runId: "r2" },
+      deltaUncovered: 40,
+      files: [{ path: "src/export.ts", kind: "new", deltaUncovered: 40 }]
+    });
+
+    const before = await app.inject({ method: "GET", url: `/api/repositories/${repositoryId}/coverage/movement/files?app=App&from=old&to=r2` });
+    expect(before.json()).toMatchObject({ available: false, from: null, files: [] });
+    expect((await app.inject({ method: "GET", url: `/api/repositories/${repositoryId}/coverage/movement/files?app=App` })).statusCode).toBe(400);
+  });
+
   it("stops a run on request and refuses to stop a finished one", async () => {
     const created = await app.inject({ method: "POST", url: "/api/repositories", payload: input });
     const repositoryId = created.json().repository.id as string;

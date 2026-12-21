@@ -3,3 +3,4 @@ export * from "./validation.js";
 export * from "./coverage.js";
 export * from "./coverage-trends.js";
 export * from "./coverage-movement.js";
+export * from "./file-movement.js";

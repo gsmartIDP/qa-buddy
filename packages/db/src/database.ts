@@ -10,7 +10,11 @@ import type {
   AppRunStatus,
   CoverageFileDetail,
   CoverageFileDetails,
+  CoverageFileChange,
+  CoverageFileComparison,
+  CoverageFileCounts,
   CoverageFileEntry,
+  CoverageFileRun,
   CoverageFilePage,
   CoverageFileQuery,
   CoverageFileRow,
@@ -422,8 +426,131 @@ const migrations = [
       );
       CREATE INDEX coverage_notes_repository_idx ON coverage_notes(repository_id, app_name COLLATE NOCASE);
     `
+  },
+  {
+    version: 23,
+    // Per-file coverage history for runs of the default ref. Each app run gets
+    // a row in coverage_file_runs, and coverage_file_changes holds only the
+    // files that differ from that app's previous run (a removed file has
+    // removed = 1). A file's counts at a run are its latest change at or before
+    // it. Seeded from the current snapshots of clean default-ref runs, so the
+    // next run can already be compared file by file.
+    sql: `
+      CREATE TABLE coverage_file_runs (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        repository_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+        app_name TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        resolved_sha TEXT,
+        captured_at TEXT NOT NULL,
+        file_count INTEGER NOT NULL,
+        changed_count INTEGER NOT NULL
+      );
+      CREATE UNIQUE INDEX coverage_file_runs_run_idx ON coverage_file_runs(repository_id, app_name COLLATE NOCASE, run_id);
+      CREATE INDEX coverage_file_runs_app_idx ON coverage_file_runs(repository_id, app_name COLLATE NOCASE, seq);
+
+      CREATE TABLE coverage_file_changes (
+        file_run_seq INTEGER NOT NULL REFERENCES coverage_file_runs(seq) ON DELETE CASCADE,
+        file_path TEXT NOT NULL,
+        removed INTEGER NOT NULL DEFAULT 0,
+        lines_covered INTEGER,
+        lines_total INTEGER,
+        statements_covered INTEGER,
+        statements_total INTEGER,
+        functions_covered INTEGER,
+        functions_total INTEGER,
+        branches_covered INTEGER,
+        branches_total INTEGER,
+        PRIMARY KEY (file_run_seq, file_path)
+      );
+
+      INSERT INTO coverage_file_runs(repository_id, app_name, run_id, resolved_sha, captured_at, file_count, changed_count)
+      SELECT s.repository_id, s.app_name, s.run_id, s.resolved_sha, s.captured_at, s.file_count, s.file_count
+      FROM coverage_snapshots s JOIN repositories r ON r.id = s.repository_id
+      WHERE s.run_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM coverage_history h
+        WHERE h.run_id = s.run_id AND h.app_name = s.app_name COLLATE NOCASE
+          AND h.requested_ref = r.default_ref AND h.use_local_working_tree = 0 AND h.dirty = 0
+      )
+      ORDER BY s.captured_at ASC;
+
+      INSERT INTO coverage_file_changes(
+        file_run_seq, file_path, lines_covered, lines_total, statements_covered, statements_total,
+        functions_covered, functions_total, branches_covered, branches_total
+      )
+      SELECT fr.seq, f.file_path, f.lines_covered, f.lines_total, f.statements_covered, f.statements_total,
+        f.functions_covered, f.functions_total, f.branches_covered, f.branches_total
+      FROM coverage_files f
+      JOIN coverage_snapshots s ON s.id = f.snapshot_id
+      JOIN coverage_file_runs fr ON fr.repository_id = s.repository_id AND fr.app_name = s.app_name AND fr.run_id = s.run_id;
+    `
   }
 ] as const;
+
+/** How long every run's file history is kept before thinning to the last run of each week. */
+export const fileHistoryFullDays = 90;
+
+const fileCountColumns = [
+  "lines_covered", "lines_total", "statements_covered", "statements_total",
+  "functions_covered", "functions_total", "branches_covered", "branches_total"
+] as const;
+
+interface FileChangeRow {
+  file_run_seq: number;
+  file_path: string;
+  removed: number;
+  lines_covered: number | null;
+  lines_total: number | null;
+  statements_covered: number | null;
+  statements_total: number | null;
+  functions_covered: number | null;
+  functions_total: number | null;
+  branches_covered: number | null;
+  branches_total: number | null;
+}
+
+interface FileRunRow {
+  seq: number;
+  run_id: string;
+  resolved_sha: string | null;
+  captured_at: string;
+}
+
+type FileCountRow = Pick<FileChangeRow, (typeof fileCountColumns)[number]>;
+
+function fileCountRow(file: CoverageFileEntry): FileCountRow {
+  return {
+    lines_covered: file.lines?.covered ?? null,
+    lines_total: file.lines?.total ?? null,
+    statements_covered: file.statements?.covered ?? null,
+    statements_total: file.statements?.total ?? null,
+    functions_covered: file.functions?.covered ?? null,
+    functions_total: file.functions?.total ?? null,
+    branches_covered: file.branches?.covered ?? null,
+    branches_total: file.branches?.total ?? null
+  };
+}
+
+function toFileCounts(row: FileCountRow): CoverageFileCounts {
+  const metric = (covered: number | null, total: number | null) =>
+    covered === null || total === null ? null : { covered, total, percent: total === 0 ? null : Math.round((covered / total) * 1_000) / 10 };
+  return {
+    lines: metric(row.lines_covered, row.lines_total),
+    statements: metric(row.statements_covered, row.statements_total),
+    functions: metric(row.functions_covered, row.functions_total),
+    branches: metric(row.branches_covered, row.branches_total)
+  };
+}
+
+const sameCounts = (left: FileCountRow, right: FileCountRow) => fileCountColumns.every((column) => left[column] === right[column]);
+const toFileRun = (row: FileRunRow): CoverageFileRun => ({ runId: row.run_id, resolvedSha: row.resolved_sha, capturedAt: row.captured_at });
+
+/** Monday of the UTC week holding `at`, as YYYY-MM-DD. */
+function weekOf(at: string): string {
+  const date = new Date(at);
+  date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
+  return date.toISOString().slice(0, 10);
+}
 
 interface CoverageNoteRow {
   id: string;
@@ -1254,6 +1381,8 @@ export class QaBuddyDatabase {
       coveragePath: string | null;
       summary: CoverageSummary;
       files: CoverageFileEntry[];
+      /** The ref the run asked for. Runs of the repository's default ref also add to the per-file history. */
+      requestedRef?: string;
     }
   ): void {
     const snapshotId = randomUUID();
@@ -1304,7 +1433,160 @@ export class QaBuddyDatabase {
           file.details ? JSON.stringify(file.details) : null
         );
       }
+
+      const repository = this.connection.prepare("SELECT default_ref FROM repositories WHERE id = ?").get(repositoryId) as
+        | { default_ref: string }
+        | undefined;
+      if (values.runId && values.requestedRef !== undefined && values.requestedRef === repository?.default_ref) {
+        this.recordFileHistory(repositoryId, appName, values.runId, values.resolvedSha, timestamp, values.files);
+      }
     })();
+  }
+
+  /** Each file's counts at file run `seq`, by path. Removed files are left out. */
+  private fileStateAt(repositoryId: string, appName: string, seq: number): Map<string, FileChangeRow> {
+    const rows = this.connection
+      .prepare(`
+        SELECT c.* FROM coverage_file_changes c
+        JOIN coverage_file_runs r ON r.seq = c.file_run_seq
+        WHERE r.repository_id = ? AND r.app_name = ? COLLATE NOCASE AND r.seq <= ?
+        ORDER BY r.seq ASC
+      `)
+      .all(repositoryId, appName, seq) as FileChangeRow[];
+    const state = new Map<string, FileChangeRow>();
+    for (const row of rows) {
+      if (row.removed) state.delete(row.file_path);
+      else state.set(row.file_path, row);
+    }
+    return state;
+  }
+
+  private latestFileRun(repositoryId: string, appName: string): FileRunRow | undefined {
+    return this.connection
+      .prepare("SELECT * FROM coverage_file_runs WHERE repository_id = ? AND app_name = ? COLLATE NOCASE ORDER BY seq DESC LIMIT 1")
+      .get(repositoryId, appName) as FileRunRow | undefined;
+  }
+
+  /** Stores the files that differ from this app's previous default-ref run, then thins old history. */
+  private recordFileHistory(
+    repositoryId: string,
+    appName: string,
+    runId: string,
+    resolvedSha: string | null,
+    capturedAt: string,
+    files: CoverageFileEntry[]
+  ): void {
+    const exists = this.connection
+      .prepare("SELECT 1 FROM coverage_file_runs WHERE repository_id = ? AND app_name = ? COLLATE NOCASE AND run_id = ?")
+      .get(repositoryId, appName, runId);
+    if (exists) return;
+    const latest = this.latestFileRun(repositoryId, appName);
+    const previous = latest ? this.fileStateAt(repositoryId, appName, latest.seq) : new Map<string, FileChangeRow>();
+
+    const changes: Array<FileCountRow & { file_path: string; removed: number }> = [];
+    const seen = new Set<string>();
+    for (const file of files) {
+      seen.add(file.path);
+      const counts = fileCountRow(file);
+      const before = previous.get(file.path);
+      if (!before || !sameCounts(before, counts)) changes.push({ file_path: file.path, removed: 0, ...counts });
+    }
+    for (const [filePath, before] of previous) {
+      if (!seen.has(filePath)) {
+        changes.push({ file_path: filePath, removed: 1, ...Object.fromEntries(fileCountColumns.map((column) => [column, before[column]])) as FileCountRow });
+      }
+    }
+
+    const seq = Number(
+      this.connection
+        .prepare(`
+          INSERT INTO coverage_file_runs(repository_id, app_name, run_id, resolved_sha, captured_at, file_count, changed_count)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(repositoryId, appName, runId, resolvedSha, capturedAt, files.length, changes.length).lastInsertRowid
+    );
+    const insert = this.connection.prepare(`
+      INSERT INTO coverage_file_changes(file_run_seq, file_path, removed, ${fileCountColumns.join(", ")})
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const change of changes) {
+      insert.run(seq, change.file_path, change.removed, ...fileCountColumns.map((column) => change[column]));
+    }
+    this.thinFileHistory(repositoryId, appName, capturedAt);
+  }
+
+  /**
+   * Keeps every file run from the last `fileHistoryFullDays` days and, before
+   * that, the last run of each UTC week. A dropped run's changes move to the
+   * next run unless that run changed the same file, so the counts at every
+   * kept run stay the same.
+   */
+  thinFileHistory(repositoryId: string, appName: string, asOf: string = now()): number {
+    const cutoff = new Date(Date.parse(asOf) - fileHistoryFullDays * 86_400_000).toISOString();
+    const runs = this.connection
+      .prepare("SELECT * FROM coverage_file_runs WHERE repository_id = ? AND app_name = ? COLLATE NOCASE ORDER BY seq ASC")
+      .all(repositoryId, appName) as FileRunRow[];
+    const lastOfWeek = new Map<string, number>();
+    for (const run of runs) if (run.captured_at < cutoff) lastOfWeek.set(weekOf(run.captured_at), run.seq);
+    const keep = new Set(lastOfWeek.values());
+    const moveChanges = this.connection.prepare(`
+      UPDATE coverage_file_changes SET file_run_seq = ?
+      WHERE file_run_seq = ? AND file_path NOT IN (SELECT file_path FROM coverage_file_changes WHERE file_run_seq = ?)
+    `);
+    const remove = this.connection.prepare("DELETE FROM coverage_file_runs WHERE seq = ?");
+    let removed = 0;
+    runs.forEach((run, index) => {
+      const next = runs[index + 1];
+      if (!next || run.captured_at >= cutoff || keep.has(run.seq)) return;
+      moveChanges.run(next.seq, run.seq, next.seq);
+      remove.run(run.seq);
+      removed += 1;
+    });
+    return removed;
+  }
+
+  /**
+   * Files whose counts differ between two runs of one app. Each run resolves
+   * to its own file run or, when it has none (thinned, or not a default-ref
+   * run), the latest file run captured by the time that run was recorded.
+   */
+  compareCoverageFiles(repositoryId: string, appName: string, fromRunId: string, toRunId: string): CoverageFileComparison {
+    const first = this.connection
+      .prepare("SELECT * FROM coverage_file_runs WHERE repository_id = ? AND app_name = ? COLLATE NOCASE ORDER BY seq ASC LIMIT 1")
+      .get(repositoryId, appName) as FileRunRow | undefined;
+    const resolve = (runId: string): FileRunRow | null => {
+      const exact = this.connection
+        .prepare("SELECT * FROM coverage_file_runs WHERE repository_id = ? AND app_name = ? COLLATE NOCASE AND run_id = ?")
+        .get(repositoryId, appName, runId) as FileRunRow | undefined;
+      if (exact) return exact;
+      const recorded = this.connection
+        .prepare("SELECT recorded_at FROM coverage_history WHERE repository_id = ? AND run_id = ? AND app_name = ? COLLATE NOCASE")
+        .get(repositoryId, runId, appName) as { recorded_at: string } | undefined;
+      if (!recorded) return null;
+      return (
+        (this.connection
+          .prepare(`
+            SELECT * FROM coverage_file_runs WHERE repository_id = ? AND app_name = ? COLLATE NOCASE AND captured_at <= ?
+            ORDER BY seq DESC LIMIT 1
+          `)
+          .get(repositoryId, appName, recorded.recorded_at) as FileRunRow | undefined) ?? null
+      );
+    };
+    const from = resolve(fromRunId);
+    const to = resolve(toRunId);
+    const comparison = { from: from && toFileRun(from), to: to && toFileRun(to), historyStart: first?.captured_at ?? null, files: [] as CoverageFileChange[] };
+    if (!from || !to) return comparison;
+
+    const before = this.fileStateAt(repositoryId, appName, from.seq);
+    const after = this.fileStateAt(repositoryId, appName, to.seq);
+    for (const filePath of new Set([...before.keys(), ...after.keys()])) {
+      const left = before.get(filePath);
+      const right = after.get(filePath);
+      if (left && right && sameCounts(left, right)) continue;
+      comparison.files.push({ path: filePath, before: left ? toFileCounts(left) : null, after: right ? toFileCounts(right) : null });
+    }
+    comparison.files.sort((a, b) => a.path.localeCompare(b.path));
+    return comparison;
   }
 
   /** One file's current coverage and gap details, or null when no snapshot lists it. */

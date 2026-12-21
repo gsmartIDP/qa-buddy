@@ -260,6 +260,14 @@ export const coverageNoteInputSchema = z.object({
   note: z.string().trim().min(1, "Add a note").max(2_000)
 });
 
+/** Two runs of one app to compare file by file, usually a movement's from and to runs. */
+export const coverageFileMovementQuerySchema = z.object({
+  app: z.string().trim().min(1).max(200),
+  from: z.string().trim().min(1).max(100),
+  to: z.string().trim().min(1).max(100),
+  metric: z.enum(["lines", "statements", "functions", "branches"]).default("lines")
+});
+
 export const coverageMovementQuerySchema = z.object({
   window: z.enum(movementWindows).default("7d"),
   metric: z.enum(["lines", "statements", "functions", "branches"]).default("lines"),
