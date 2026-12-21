@@ -1,3 +1,4 @@
+import { githubCommitSource, ingestCommits, type CommitSource } from "./commits.js";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import Docker from "dockerode";
@@ -52,6 +53,8 @@ export interface WorkerOptions {
   /** Container path of the read-only host bind mount holding local checkouts. */
   localSourceDirectory?: string;
   githubToken?: string;
+  /** Overrides how commits are fetched from GitHub; tests pass a fake. */
+  commitSource?: (githubUrl: string, token: string | undefined) => CommitSource | null;
   historyLimit: number;
   pollIntervalMs?: number;
   /** How often an in-flight run checks whether a stop has been requested. */
@@ -302,6 +305,23 @@ export class QaBuddyWorker {
     const runDirectory = path.resolve(root, runId);
     if (path.dirname(runDirectory) !== root) throw new Error("Invalid run workspace path");
     return runDirectory;
+  }
+
+  /**
+   * Fetches the commits between this and earlier default-ref runs from GitHub,
+   * so coverage changes can be traced to commits. Never fails the run.
+   */
+  private async recordCommits(run: RunDetail, logger: RunLogger): Promise<void> {
+    if (run.useLocalWorkingTree || run.requestedRef !== run.configurationSnapshot.defaultRef) return;
+    const source = (this.options.commitSource ?? githubCommitSource)(run.configurationSnapshot.githubUrl, this.options.githubToken);
+    if (!source) return;
+    const result = await ingestCommits({ database: this.options.database, repositoryId: run.repositoryId, ref: run.requestedRef, source });
+    if (result.requests > 0) {
+      logger.line(
+        `Commit history: fetched ${result.ranges} range${result.ranges === 1 ? "" : "s"} and ${result.commits} commit${result.commits === 1 ? "" : "s"} with ${result.requests} GitHub request${result.requests === 1 ? "" : "s"}`
+      );
+    }
+    if (result.error) logger.line(`Commit history paused: ${result.error}. It resumes on the next run.`);
   }
 
   private async archiveLocalSource(
@@ -633,6 +653,7 @@ export class QaBuddyWorker {
       }
       rmSync(runDirectory, { recursive: true, force: true });
       logger.line("Removed temporary checkout");
+      await this.recordCommits(run, logger);
 
       const removedRunIds = this.options.database.pruneRuns(run.repositoryId, this.options.historyLimit);
       for (const runId of removedRunIds) {

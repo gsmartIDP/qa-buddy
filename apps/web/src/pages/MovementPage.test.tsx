@@ -36,6 +36,7 @@ const history = [
 const repository = {
   id: repositoryId,
   name: "Platform",
+  githubUrl: "https://github.com/example/platform.git",
   defaultRef: "main",
   ticketUrlTemplate: "https://tickets.example/browse/{key}",
   runs: [],
@@ -59,6 +60,29 @@ const fileBreakdown = {
   files: [{ path: "apps/web/src/generated/client.ts", kind: "new", before: null, after: { covered: 0, total: 60 }, deltaTotal: 60, deltaCovered: 0, deltaUncovered: 60 }]
 };
 
+const commitBreakdown = {
+  fromSha: "sha-r1",
+  toSha: "sha-r2",
+  appDirectory: "apps/web",
+  complete: false,
+  fileHistory: true,
+  totalCommits: 3,
+  commits: [
+    {
+      sha: "abcdef1234567890",
+      subject: "[WEB-9] Add export (#41)",
+      committedAt: "2026-12-02T12:00:00.000Z",
+      pullRequest: 41,
+      ticketKeys: ["WEB-9"],
+      touchedFiles: 2,
+      filesGainingUncovered: [{ path: "apps/web/src/generated/client.ts", deltaUncovered: 60 }],
+      uncoveredInTouchedFiles: 60,
+      configFiles: ["apps/web/vitest.config.ts"],
+      filesUnknown: false
+    }
+  ]
+};
+
 function renderPage(initialNotes: CoverageNote[] = []) {
   let notes = initialNotes;
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -66,6 +90,7 @@ function renderPage(initialNotes: CoverageNote[] = []) {
     let body: unknown;
     if (url.endsWith("/coverage/history")) body = { entries: history };
     else if (url.includes("/coverage/movement/files")) body = fileBreakdown;
+    else if (url.includes("/coverage/movement/commits")) body = commitBreakdown;
     else if (url.endsWith("/coverage/notes") && init?.method === "POST") {
       const sent = JSON.parse(String(init.body)) as { appName: string; fromRunId: string; toRunId: string; note: string };
       const note: CoverageNote = {
@@ -154,6 +179,19 @@ describe("coverage movement page", () => {
     expect(new URL(request, "http://localhost").searchParams.toString()).toBe("app=web&from=r1&to=r2&metric=lines");
     expect((await screen.findByText("apps/web/src/generated/client.ts")).closest("tr")?.textContent).toContain("New file—0 of 60+60");
     expect(screen.getByText(/Most of the size change is 6 new files/).textContent).toContain("apps/web/src/generated");
+  });
+
+  it("lists the commits behind a slip with links to the PR, commit and ticket", async () => {
+    const { user } = renderPage();
+    await user.click(await screen.findByRole("button", { name: "Show commits" }));
+
+    const item = (await screen.findByText("[WEB-9] Add export (#41)")).closest("li")!;
+    expect(within(item).getByRole("link", { name: "PR #41" }).getAttribute("href")).toBe("https://github.com/example/platform/pull/41");
+    expect(within(item).getByRole("link", { name: "abcdef12" }).getAttribute("href")).toBe("https://github.com/example/platform/commit/abcdef1234567890");
+    expect(within(item).getByRole("link", { name: "WEB-9" }).getAttribute("href")).toBe("https://tickets.example/browse/WEB-9");
+    expect(item.textContent).toContain("Changed test config");
+    expect(item.textContent).toContain("Touched 1 file that gained 60 uncovered lines");
+    expect(screen.getByText(/1 of 3 commits in this span touched apps\/web/).textContent).toContain("may be partial");
   });
 
   it("loads a week from the heatmap into the comparison", async () => {

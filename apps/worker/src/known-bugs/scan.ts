@@ -1,6 +1,6 @@
 import path from "node:path";
 import ts from "typescript";
-import type { KnownBugRunner } from "@qa-buddy/shared";
+import { ticketKeys, type KnownBugRunner } from "@qa-buddy/shared";
 import { listCodeFiles, readSourceText } from "../slices/module-graph.js";
 
 /** A test declared to fail until a bug is fixed, as found in source. */
@@ -33,9 +33,6 @@ const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
 const MARKER = /\.(fails|failing|fail)\b/;
 const TEST_FUNCTIONS = new Set(["it", "test"]);
 const SUITE_FUNCTIONS = new Set(["describe", "suite"]);
-const TICKET_KEY = /\b[A-Z][A-Z0-9]+-\d+\b/g;
-/** Standards and encodings that look like ticket keys. */
-const NOT_TICKET_PREFIXES = new Set(["UTF", "ISO", "SHA", "ES", "HTTP", "TLS", "RFC", "AES", "MD", "UTC", "GMT", "CVE"]);
 const MAXIMUM_COMMENT_LENGTH = 500;
 
 /**
@@ -202,11 +199,3 @@ function leadingComment(call: ts.CallExpression, source: ts.SourceFile): string 
   return text.length > MAXIMUM_COMMENT_LENGTH ? `${text.slice(0, MAXIMUM_COMMENT_LENGTH)}…` : text;
 }
 
-function ticketKeys(text: string): string[] {
-  const keys = new Set<string>();
-  for (const match of text.matchAll(TICKET_KEY)) {
-    const prefix = match[0].slice(0, match[0].lastIndexOf("-"));
-    if (!NOT_TICKET_PREFIXES.has(prefix)) keys.add(match[0]);
-  }
-  return [...keys];
-}

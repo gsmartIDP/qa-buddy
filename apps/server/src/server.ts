@@ -8,6 +8,8 @@ import {
   appGroupOrderSchema,
   appGroupPatchSchema,
   buildMovementSeries,
+  attributeCommits,
+  commonDirectory,
   compareAll,
   fileMovement,
   coverageExportQuerySchema,
@@ -427,6 +429,39 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
         historyStart: comparison.historyStart,
         available: comparison.from !== null && comparison.to !== null,
         ...fileMovement(comparison.files, metric)
+      };
+    }
+  );
+
+  app.get<{ Params: { repositoryId: string }; Querystring: Record<string, string | undefined> }>(
+    "/api/repositories/:repositoryId/coverage/movement/commits",
+    async (request, reply) => {
+      const repository = database.getRepository(request.params.repositoryId);
+      if (!repository) {
+        return reply.code(404).send({ error: "Repository not found" });
+      }
+      const parsed = coverageFileMovementQuerySchema.safeParse(request.query);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: issueMessage(parsed.error) });
+      }
+      const { app: appName, from, to, metric } = parsed.data;
+      const fromSha = database.runCommit(repository.id, from);
+      const toSha = database.runCommit(repository.id, to);
+      const comparison = database.compareCoverageFiles(repository.id, appName, from, to);
+      const files = comparison.from && comparison.to ? fileMovement(comparison.files, metric).files : [];
+      const range = fromSha && toSha ? database.commitsBetween(repository.id, repository.defaultRef, fromSha, toSha) : { commits: [], complete: false };
+      const appDirectory = database.appWorkingDirectory(repository.id, appName) ?? commonDirectory(files.map((file) => file.path));
+      const commits = attributeCommits(range.commits, files, appDirectory);
+      return {
+        app: appName,
+        metric,
+        fromSha,
+        toSha,
+        appDirectory,
+        complete: range.complete,
+        fileHistory: comparison.from !== null && comparison.to !== null,
+        totalCommits: range.commits.length,
+        commits
       };
     }
   );

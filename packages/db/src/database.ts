@@ -20,6 +20,7 @@ import type {
   CoverageFileRow,
   CoverageHistoryEntry,
   CoverageMetricName,
+  CommitRangeResult,
   CoverageNote,
   CoverageSnapshot,
   CoverageSummary,
@@ -41,6 +42,7 @@ import type {
   SliceBackendSummary,
   SliceEndpoint,
   SliceUnmatchedCall,
+  StoredCommit,
   CoverageExportRow,
   TestResults
 } from "@qa-buddy/shared";
@@ -484,8 +486,59 @@ const migrations = [
       JOIN coverage_snapshots s ON s.id = f.snapshot_id
       JOIN coverage_file_runs fr ON fr.repository_id = s.repository_id AND fr.app_name = s.app_name AND fr.run_id = s.run_id;
     `
+  },
+  {
+    version: 24,
+    // Commits on the default ref, fetched from GitHub by the worker, and the
+    // commits between each pair of consecutive default-ref commits that runs
+    // measured. A commit's files are fetched once and kept.
+    sql: `
+      CREATE TABLE commits (
+        repository_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+        sha TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        committed_at TEXT NOT NULL,
+        parent_count INTEGER NOT NULL,
+        pull_request INTEGER,
+        ticket_keys_json TEXT NOT NULL,
+        files_json TEXT,
+        files_truncated INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (repository_id, sha)
+      );
+      CREATE TABLE commit_ranges (
+        repository_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+        from_sha TEXT NOT NULL,
+        to_sha TEXT NOT NULL,
+        commit_shas_json TEXT NOT NULL,
+        complete INTEGER NOT NULL,
+        fetched_at TEXT NOT NULL,
+        PRIMARY KEY (repository_id, from_sha, to_sha)
+      );
+    `
   }
 ] as const;
+
+interface CommitRow {
+  sha: string;
+  subject: string;
+  committed_at: string;
+  parent_count: number;
+  pull_request: number | null;
+  ticket_keys_json: string;
+  files_json: string | null;
+  files_truncated: number;
+}
+
+const toStoredCommit = (row: CommitRow): StoredCommit => ({
+  sha: row.sha,
+  subject: row.subject,
+  committedAt: row.committed_at,
+  parentCount: row.parent_count,
+  pullRequest: row.pull_request,
+  ticketKeys: JSON.parse(row.ticket_keys_json) as string[],
+  files: row.files_json === null ? null : (JSON.parse(row.files_json) as string[]),
+  filesTruncated: row.files_truncated === 1
+});
 
 /** How long every run's file history is kept before thinning to the last run of each week. */
 export const fileHistoryFullDays = 90;
@@ -1550,6 +1603,138 @@ export class QaBuddyDatabase {
    * to its own file run or, when it has none (thinned, or not a default-ref
    * run), the latest file run captured by the time that run was recorded.
    */
+  // ----- Commits ------------------------------------------------------------------------
+
+  /**
+   * The distinct commits that clean runs of `ref` measured, oldest first, with
+   * repeats of the same commit in a row collapsed.
+   */
+  private measuredCommits(repositoryId: string, ref: string): string[] {
+    const rows = this.connection
+      .prepare(`
+        SELECT resolved_sha, MIN(recorded_at) AS recorded_at FROM coverage_history
+        WHERE repository_id = ? AND requested_ref = ? AND use_local_working_tree = 0 AND dirty = 0 AND resolved_sha IS NOT NULL
+        GROUP BY run_id ORDER BY recorded_at ASC
+      `)
+      .all(repositoryId, ref) as Array<{ resolved_sha: string }>;
+    const shas: string[] = [];
+    for (const row of rows) if (shas[shas.length - 1] !== row.resolved_sha) shas.push(row.resolved_sha);
+    return shas;
+  }
+
+  /** Pairs of consecutive measured commits whose commits have not been fetched, newest first. */
+  listMissingCommitRanges(repositoryId: string, ref: string): Array<{ fromSha: string; toSha: string }> {
+    const shas = this.measuredCommits(repositoryId, ref);
+    const have = this.connection.prepare("SELECT 1 FROM commit_ranges WHERE repository_id = ? AND from_sha = ? AND to_sha = ?");
+    const missing: Array<{ fromSha: string; toSha: string }> = [];
+    for (let index = shas.length - 1; index > 0; index -= 1) {
+      const pair = { fromSha: shas[index - 1]!, toSha: shas[index]! };
+      if (!have.get(repositoryId, pair.fromSha, pair.toSha)) missing.push(pair);
+    }
+    return missing;
+  }
+
+  /** Commits already stored, by sha. */
+  getCommits(repositoryId: string, shas: string[]): Map<string, StoredCommit> {
+    const statement = this.connection.prepare("SELECT * FROM commits WHERE repository_id = ? AND sha = ?");
+    const found = new Map<string, StoredCommit>();
+    for (const sha of new Set(shas)) {
+      const row = statement.get(repositoryId, sha) as CommitRow | undefined;
+      if (row) found.set(sha, toStoredCommit(row));
+    }
+    return found;
+  }
+
+  saveCommits(repositoryId: string, commits: StoredCommit[]): void {
+    const statement = this.connection.prepare(`
+      INSERT INTO commits(repository_id, sha, subject, committed_at, parent_count, pull_request, ticket_keys_json, files_json, files_truncated)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(repository_id, sha) DO UPDATE SET
+        subject = excluded.subject, committed_at = excluded.committed_at, parent_count = excluded.parent_count,
+        pull_request = excluded.pull_request, ticket_keys_json = excluded.ticket_keys_json,
+        files_json = COALESCE(excluded.files_json, commits.files_json),
+        files_truncated = CASE WHEN excluded.files_json IS NULL THEN commits.files_truncated ELSE excluded.files_truncated END
+    `);
+    this.connection.transaction(() => {
+      for (const commit of commits) {
+        statement.run(
+          repositoryId,
+          commit.sha,
+          commit.subject,
+          commit.committedAt,
+          commit.parentCount,
+          commit.pullRequest,
+          JSON.stringify(commit.ticketKeys),
+          commit.files === null ? null : JSON.stringify(commit.files),
+          commit.filesTruncated ? 1 : 0
+        );
+      }
+    })();
+  }
+
+  saveCommitRange(repositoryId: string, fromSha: string, toSha: string, commitShas: string[], complete: boolean): void {
+    this.connection
+      .prepare(`
+        INSERT INTO commit_ranges(repository_id, from_sha, to_sha, commit_shas_json, complete, fetched_at) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(repository_id, from_sha, to_sha) DO UPDATE SET
+          commit_shas_json = excluded.commit_shas_json, complete = excluded.complete, fetched_at = excluded.fetched_at
+      `)
+      .run(repositoryId, fromSha, toSha, JSON.stringify(commitShas), complete ? 1 : 0, now());
+  }
+
+  /**
+   * The commits after `fromSha` up to `toSha`, oldest first, stitched from the
+   * ranges between the measured commits in between. Incomplete when a range
+   * is missing or was cut short, or either commit was never measured.
+   */
+  commitsBetween(repositoryId: string, ref: string, fromSha: string, toSha: string): CommitRangeResult {
+    if (fromSha === toSha) return { commits: [], complete: true };
+    const shas = this.measuredCommits(repositoryId, ref);
+    const end = shas.lastIndexOf(toSha);
+    const start = end === -1 ? -1 : shas.lastIndexOf(fromSha, end - 1);
+    if (start === -1) return { commits: [], complete: false };
+    const range = this.connection.prepare("SELECT commit_shas_json, complete FROM commit_ranges WHERE repository_id = ? AND from_sha = ? AND to_sha = ?");
+    const ordered: string[] = [];
+    let complete = true;
+    for (let index = start; index < end; index += 1) {
+      const row = range.get(repositoryId, shas[index], shas[index + 1]) as { commit_shas_json: string; complete: number } | undefined;
+      if (!row) {
+        complete = false;
+        continue;
+      }
+      if (!row.complete) complete = false;
+      ordered.push(...(JSON.parse(row.commit_shas_json) as string[]));
+    }
+    const stored = this.getCommits(repositoryId, ordered);
+    const commits = ordered.flatMap((sha) => (stored.has(sha) ? [stored.get(sha)!] : []));
+    if (commits.length !== ordered.length) complete = false;
+    return { commits, complete };
+  }
+
+  /** The commit a run measured for an app, from coverage history. */
+  runCommit(repositoryId: string, runId: string): string | null {
+    const row = this.connection
+      .prepare("SELECT resolved_sha FROM coverage_history WHERE repository_id = ? AND run_id = ? AND resolved_sha IS NOT NULL LIMIT 1")
+      .get(repositoryId, runId) as { resolved_sha: string } | undefined;
+    return row?.resolved_sha ?? null;
+  }
+
+  /** The app's working directory from its most recent run, or its configured one. */
+  appWorkingDirectory(repositoryId: string, appName: string): string | null {
+    const row = (this.connection
+      .prepare(`
+        SELECT a.working_directory FROM app_runs a JOIN runs r ON r.id = a.run_id
+        WHERE r.repository_id = ? AND a.name = ? COLLATE NOCASE ORDER BY r.created_at DESC LIMIT 1
+      `)
+      .get(repositoryId, appName) ??
+      this.connection
+        .prepare("SELECT working_directory FROM apps WHERE repository_id = ? AND name = ? COLLATE NOCASE LIMIT 1")
+        .get(repositoryId, appName)) as { working_directory: string } | undefined;
+    if (!row) return null;
+    const directory = row.working_directory.replace(/^\.\/?/, "").replace(/\/+$/, "");
+    return directory;
+  }
+
   compareCoverageFiles(repositoryId: string, appName: string, fromRunId: string, toRunId: string): CoverageFileComparison {
     const first = this.connection
       .prepare("SELECT * FROM coverage_file_runs WHERE repository_id = ? AND app_name = ? COLLATE NOCASE ORDER BY seq ASC LIMIT 1")
