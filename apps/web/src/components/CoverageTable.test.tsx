@@ -8,6 +8,7 @@ function appRun(startedAt: string | null, finishedAt: string | null): AppRun {
   return {
     id: "app-1",
     runId: "run-1",
+    kind: "unit",
     name: "Web",
     workingDirectory: "apps/web",
     testCommand: "pnpm test",

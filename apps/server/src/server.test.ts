@@ -104,6 +104,35 @@ describe("repository API", () => {
     expect(selected.json().run.appRuns.map((appRun: { name: string }) => appRun.name)).toEqual(["API"]);
   });
 
+  it("queues endpoint suites only when the repository has them", async () => {
+    const created = await app.inject({ method: "POST", url: "/api/repositories", payload: input });
+    const repositoryId = created.json().repository.id as string;
+
+    const missing = await app.inject({
+      method: "POST",
+      url: `/api/repositories/${repositoryId}/runs`,
+      payload: { endpointSuites: true }
+    });
+    expect(missing.statusCode).toBe(400);
+    expect(missing.json().error).toMatch(/Add endpoint suites/);
+
+    await app.inject({
+      method: "PATCH",
+      url: `/api/repositories/${repositoryId}`,
+      payload: { ...input, endpointSuites: ["test/runner/examples/rpm-api-endpoints.json"] }
+    });
+    const queued = await app.inject({
+      method: "POST",
+      url: `/api/repositories/${repositoryId}/runs`,
+      payload: { unitTests: false, endpointSuites: true }
+    });
+    expect(queued.statusCode).toBe(202);
+    expect(queued.json().run).toMatchObject({ includeUnitTests: false, includeEndpointSuites: true });
+    expect(queued.json().run.appRuns.map((appRun: { kind: string; name: string }) => [appRun.kind, appRun.name])).toEqual([
+      ["endpoint", "rpm-api-endpoints"]
+    ]);
+  });
+
   it("returns health and not-found errors", async () => {
     expect((await app.inject({ method: "GET", url: "/api/health" })).statusCode).toBe(200);
     expect((await app.inject({ method: "GET", url: "/api/runs/missing" })).statusCode).toBe(404);

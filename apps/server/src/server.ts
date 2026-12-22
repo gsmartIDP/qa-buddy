@@ -224,7 +224,12 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       if (!repository) {
         return reply.code(404).send({ error: "Repository not found" });
       }
-      if (parsed.data.apps) {
+      if (parsed.data.endpointSuites && repository.endpointSuites.length === 0) {
+        return reply.code(400).send({
+          error: "Add endpoint suites to this repository's settings before running them"
+        });
+      }
+      if (parsed.data.apps && parsed.data.unitTests) {
         if (repository.selectableApps.length === 0) {
           return reply.code(400).send({
             error: "Run all apps once so QA Buddy can discover the selectable applications"
@@ -247,8 +252,9 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
         const run = database.createRun(
           request.params.repositoryId,
           parsed.data.ref,
-          parsed.data.apps,
-          parsed.data.useLocalWorkingTree
+          parsed.data.unitTests ? parsed.data.apps : undefined,
+          parsed.data.useLocalWorkingTree,
+          { unitTests: parsed.data.unitTests, endpointSuites: parsed.data.endpointSuites }
         );
         return reply.code(202).send({ run });
       } catch (error) {
