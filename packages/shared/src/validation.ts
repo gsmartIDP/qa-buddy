@@ -1,6 +1,7 @@
 import path from "node:path";
 import { z } from "zod";
 import { movementWindows } from "./coverage-movement.js";
+import { endpointSuiteName } from "./endpoint-suites.js";
 
 const githubUrlPattern = /^https:\/\/github\.com\/([^/?#]+)\/([^/?#]+?)(?:\.git)?\/?$/i;
 const environmentNamePattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -113,6 +114,19 @@ export const repositoryInputSchema = z
       )
       .max(50)
       .default([]),
+    endpointSuites: z
+      .array(
+        z
+          .string()
+          .trim()
+          .refine(
+            (value) => isSafeRelativePath(value) && value.endsWith(".json"),
+            "Endpoint suite must be a relative path to a .json run spec inside the repository"
+          )
+      )
+      .max(10)
+      .default([])
+      .refine((value) => new Set(value.map(endpointSuiteName)).size === value.length, "Endpoint suite file names must be unique"),
     runnerImage: z
       .string()
       .trim()
@@ -225,12 +239,30 @@ export const repositoryInputSchema = z
 export const runRequestSchema = z.object({
   ref: z.string().trim().refine(isSafeGitRef, "Enter a valid branch, tag, or commit SHA").optional(),
   useLocalWorkingTree: z.boolean().default(false),
+  /** Run the apps' unit tests. Off for a run of endpoint suites only. */
+  unitTests: z.boolean().default(true),
+  /** Start MySQL and run the repository's endpoint suites. */
+  endpointSuites: z.boolean().default(false),
   apps: z
     .array(z.string().trim().min(1, "App name is required").max(100))
     .min(1, "Select at least one app")
     .max(50)
     .optional()
 }).superRefine((value, context) => {
+  if (!value.unitTests && !value.endpointSuites) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["unitTests"],
+      message: "Choose unit tests, endpoint suites, or both"
+    });
+  }
+  if (value.endpointSuites && value.useLocalWorkingTree) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["endpointSuites"],
+      message: "Endpoint suites run from a fresh clone, not the local working tree"
+    });
+  }
   if (value.apps && new Set(value.apps.map((name) => name.toLocaleLowerCase())).size !== value.apps.length) {
     context.addIssue({
       code: z.ZodIssueCode.custom,

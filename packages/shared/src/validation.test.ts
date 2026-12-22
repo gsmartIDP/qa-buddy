@@ -152,6 +152,32 @@ describe("repository validation", () => {
     expect(runRequestSchema.safeParse({ apps: [] }).success).toBe(false);
     expect(runRequestSchema.safeParse({ apps: ["Web", "web"] }).success).toBe(false);
   });
+
+  it("runs unit tests only by default, and needs at least one kind of test", () => {
+    expect(runRequestSchema.parse({})).toMatchObject({ unitTests: true, endpointSuites: false });
+    expect(runRequestSchema.safeParse({ unitTests: false, endpointSuites: true }).success).toBe(true);
+    expect(runRequestSchema.safeParse({ unitTests: false }).success).toBe(false);
+    expect(runRequestSchema.safeParse({ endpointSuites: true, useLocalWorkingTree: true }).success).toBe(false);
+  });
+
+  it("accepts endpoint suites as unique .json run specs inside the repository", () => {
+    const parse = (endpointSuites: string[]) =>
+      repositoryInputSchema.safeParse({
+        name: "Example",
+        githubUrl: "https://github.com/example/repository",
+        defaultRef: "main",
+        runnerImage: "node:22-bookworm",
+        autoDetect: true,
+        apps: [],
+        endpointSuites
+      });
+
+    const parsed = parse([" test/runner/examples/rpm-api-endpoints.json "]);
+    expect(parsed.success && parsed.data.endpointSuites).toEqual(["test/runner/examples/rpm-api-endpoints.json"]);
+    expect(parse(["../outside.json"]).success).toBe(false);
+    expect(parse(["test/runner/examples/rpm-api-endpoints.yaml"]).success).toBe(false);
+    expect(parse(["a/rpm-api-endpoints.json", "b/rpm-api-endpoints.json"]).success).toBe(false);
+  });
 });
 
 describe("local checkout path", () => {

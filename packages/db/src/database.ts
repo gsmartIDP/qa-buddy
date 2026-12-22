@@ -7,6 +7,7 @@ import type {
   AppGroup,
   AppGroupInput,
   AppRun,
+  AppRunKind,
   AppRunStatus,
   CoverageFileDetail,
   CoverageFileDetails,
@@ -50,9 +51,17 @@ import {
   activeRunStatuses,
   activeSliceBuildStatuses,
   coverageMetricNames,
+  endpointSuiteCommand,
+  endpointSuiteName,
   normalizeSliceConfig,
   terminalRunStatuses
 } from "@qa-buddy/shared";
+
+/**
+ * Endpoint suites sort after every app: setDetectedApps renumbers the unit
+ * apps from zero once detection finishes, and must not collide with them.
+ */
+const ENDPOINT_SUITE_POSITION = 10_000;
 
 const initialMigrationSql = `
   CREATE TABLE repositories (
@@ -515,6 +524,15 @@ const migrations = [
         PRIMARY KEY (repository_id, from_sha, to_sha)
       );
     `
+  },
+  {
+    version: 25,
+    // MySQL endpoint suites: the run specs a repository can run, and which app
+    // runs were endpoint suites (tests only, never coverage).
+    sql: `
+      ALTER TABLE repositories ADD COLUMN endpoint_suites_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE app_runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'unit';
+    `
   }
 ] as const;
 
@@ -645,6 +663,7 @@ interface RepositoryRow {
   local_path: string | null;
   additional_workspaces_json: string;
   excluded_workspaces_json: string;
+  endpoint_suites_json: string;
   runner_image: string;
   setup_command: string | null;
   build_command: string | null;
@@ -688,6 +707,7 @@ interface RunRow {
 interface AppRunRow {
   id: string;
   run_id: string;
+  kind: AppRunKind;
   name: string;
   working_directory: string;
   test_command: string;
@@ -922,6 +942,7 @@ export class QaBuddyDatabase {
     return rows.map((row) => ({
       id: row.id,
       runId: row.run_id,
+      kind: row.kind,
       name: row.name,
       workingDirectory: row.working_directory,
       testCommand: row.test_command,
@@ -942,12 +963,18 @@ export class QaBuddyDatabase {
   private mapRun(row: RunRow, detail = false): RunSummary | RunDetail {
     const storedSnapshot = JSON.parse(row.configuration_snapshot_json) as RepositoryInput & {
       selectedApps?: string[] | null;
+      includeUnitTests?: boolean;
+      includeEndpointSuites?: boolean;
     };
     const configurationSnapshot: RunConfigurationSnapshot = {
       ...storedSnapshot,
       testWorkerLimit: storedSnapshot.testWorkerLimit ?? 2,
       excludedWorkspaces: storedSnapshot.excludedWorkspaces ?? [],
-      selectedApps: storedSnapshot.selectedApps ?? null
+      endpointSuites: storedSnapshot.endpointSuites ?? [],
+      selectedApps: storedSnapshot.selectedApps ?? null,
+      // Runs recorded before endpoint suites existed were unit test runs.
+      includeUnitTests: storedSnapshot.includeUnitTests ?? true,
+      includeEndpointSuites: storedSnapshot.includeEndpointSuites ?? false
     };
     const base: RunSummary = {
       id: row.id,
@@ -960,6 +987,8 @@ export class QaBuddyDatabase {
       status: row.status,
       error: row.error,
       selectedApps: configurationSnapshot.selectedApps,
+      includeUnitTests: configurationSnapshot.includeUnitTests,
+      includeEndpointSuites: configurationSnapshot.includeEndpointSuites,
       createdAt: row.created_at,
       startedAt: row.started_at,
       finishedAt: row.finished_at,
@@ -1005,6 +1034,7 @@ export class QaBuddyDatabase {
       localPath: row.local_path ?? undefined,
       additionalWorkspaces: JSON.parse(row.additional_workspaces_json) as string[],
       excludedWorkspaces: JSON.parse(row.excluded_workspaces_json) as string[],
+      endpointSuites: JSON.parse(row.endpoint_suites_json) as string[],
       runnerImage: row.runner_image,
       setupCommand: row.setup_command ?? undefined,
       buildCommand: row.build_command ?? undefined,
@@ -1030,6 +1060,7 @@ export class QaBuddyDatabase {
       localPath: repository.localPath,
       additionalWorkspaces: repository.additionalWorkspaces,
       excludedWorkspaces: repository.excludedWorkspaces,
+      endpointSuites: repository.endpointSuites,
       runnerImage: repository.runnerImage,
       setupCommand: repository.setupCommand,
       buildCommand: repository.buildCommand,
@@ -1101,9 +1132,9 @@ export class QaBuddyDatabase {
         .prepare(`
           INSERT INTO repositories(
             id, name, github_url, default_ref, local_path, additional_workspaces_json, excluded_workspaces_json,
-            runner_image, setup_command, build_command, test_worker_limit, timeout_minutes, environment_allowlist_json,
-            auto_detect, coverage_goal, ticket_url_template, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            endpoint_suites_json, runner_image, setup_command, build_command, test_worker_limit, timeout_minutes,
+            environment_allowlist_json, auto_detect, coverage_goal, ticket_url_template, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
         .run(
           id,
@@ -1113,6 +1144,7 @@ export class QaBuddyDatabase {
           input.localPath || null,
           JSON.stringify(input.additionalWorkspaces ?? []),
           JSON.stringify(input.excludedWorkspaces ?? []),
+          JSON.stringify(input.endpointSuites ?? []),
           input.runnerImage,
           input.setupCommand || null,
           input.buildCommand || null,
@@ -1138,7 +1170,7 @@ export class QaBuddyDatabase {
         .prepare(`
           UPDATE repositories SET
             name = ?, github_url = ?, default_ref = ?, local_path = ?, additional_workspaces_json = ?,
-            excluded_workspaces_json = ?, runner_image = ?, setup_command = ?,
+            excluded_workspaces_json = ?, endpoint_suites_json = ?, runner_image = ?, setup_command = ?,
             build_command = ?, test_worker_limit = ?, timeout_minutes = ?, environment_allowlist_json = ?, auto_detect = ?,
             coverage_goal = ?, ticket_url_template = ?, updated_at = ?
           WHERE id = ?
@@ -1150,6 +1182,7 @@ export class QaBuddyDatabase {
           input.localPath || null,
           JSON.stringify(input.additionalWorkspaces ?? []),
           JSON.stringify(input.excludedWorkspaces ?? []),
+          JSON.stringify(input.endpointSuites ?? []),
           input.runnerImage,
           input.setupCommand || null,
           input.buildCommand || null,
@@ -1208,12 +1241,22 @@ export class QaBuddyDatabase {
     repositoryId: string,
     requestedRef?: string,
     selectedApps?: string[],
-    useLocalWorkingTree = false
+    useLocalWorkingTree = false,
+    suites: { unitTests: boolean; endpointSuites: boolean } = { unitTests: true, endpointSuites: false }
   ): RunDetail {
     const repository = this.getRepository(repositoryId);
     if (!repository) throw new Error("Repository not found");
     if (useLocalWorkingTree && !repository.localPath) {
       throw new Error("This repository has no local checkout path configured");
+    }
+    if (!suites.unitTests && !suites.endpointSuites) {
+      throw new Error("Choose unit tests, endpoint suites, or both");
+    }
+    if (suites.endpointSuites && repository.endpointSuites.length === 0) {
+      throw new Error("This repository has no endpoint suites configured");
+    }
+    if (suites.endpointSuites && useLocalWorkingTree) {
+      throw new Error("Endpoint suites run from a fresh clone, not the local working tree");
     }
 
     const runId = randomUUID();
@@ -1231,16 +1274,21 @@ export class QaBuddyDatabase {
       if (missing.length > 0) throw new Error(`Unknown app selection: ${missing.join(", ")}`);
     }
     const selectedSet = uniqueSelection ? new Set(uniqueSelection) : null;
-    const appsToRun = selectedSet
-      ? repositorySnapshot.apps.filter((app) => selectedSet.has(app.name.toLocaleLowerCase()))
-      : repositorySnapshot.apps;
+    const appsToRun = !suites.unitTests
+      ? []
+      : selectedSet
+        ? repositorySnapshot.apps.filter((app) => selectedSet.has(app.name.toLocaleLowerCase()))
+        : repositorySnapshot.apps;
     const snapshot: RunConfigurationSnapshot = {
       ...repositorySnapshot,
-      selectedApps: uniqueSelection
-        ? repository.autoDetect
-          ? selectedApps!
-          : appsToRun.map((app) => app.name)
-        : null
+      selectedApps:
+        uniqueSelection && suites.unitTests
+          ? repository.autoDetect
+            ? selectedApps!
+            : appsToRun.map((app) => app.name)
+          : null,
+      includeUnitTests: suites.unitTests,
+      includeEndpointSuites: suites.endpointSuites
     };
 
     this.connection.transaction(() => {
@@ -1284,6 +1332,24 @@ export class QaBuddyDatabase {
           position
         );
       });
+      if (suites.endpointSuites) {
+        const suiteStatement = this.connection.prepare(`
+          INSERT INTO app_runs(
+            id, run_id, kind, name, working_directory, test_command, coverage_format,
+            coverage_path, position, status
+          ) VALUES (?, ?, 'endpoint', ?, ?, ?, 'istanbul-summary-json', '', ?, 'pending')
+        `);
+        repository.endpointSuites.forEach((spec, index) => {
+          suiteStatement.run(
+            randomUUID(),
+            runId,
+            endpointSuiteName(spec),
+            spec,
+            endpointSuiteCommand(spec),
+            ENDPOINT_SUITE_POSITION + index
+          );
+        });
+      }
     }).immediate();
 
     return this.getRun(runId)!;
@@ -1724,7 +1790,7 @@ export class QaBuddyDatabase {
     const row = (this.connection
       .prepare(`
         SELECT a.working_directory FROM app_runs a JOIN runs r ON r.id = a.run_id
-        WHERE r.repository_id = ? AND a.name = ? COLLATE NOCASE ORDER BY r.created_at DESC LIMIT 1
+        WHERE r.repository_id = ? AND a.kind = 'unit' AND a.name = ? COLLATE NOCASE ORDER BY r.created_at DESC LIMIT 1
       `)
       .get(repositoryId, appName) ??
       this.connection
@@ -2032,7 +2098,8 @@ export class QaBuddyDatabase {
         id
       );
     if (values.finished && (values.status === "passed" || values.status === "failed")) {
-      this.connection.prepare(`${coverageHistoryInsertSql} AND r.id = ?`).run(id);
+      // Endpoint suites have no coverage and are not apps, so history skips them.
+      this.connection.prepare(`${coverageHistoryInsertSql} AND r.id = ? AND a.kind = 'unit'`).run(id);
     }
   }
 
@@ -2097,7 +2164,7 @@ export class QaBuddyDatabase {
       this.connection
         .prepare("UPDATE runs SET configuration_snapshot_json = ? WHERE id = ?")
         .run(JSON.stringify(snapshot), runId);
-      this.connection.prepare("DELETE FROM app_runs WHERE run_id = ?").run(runId);
+      this.connection.prepare("DELETE FROM app_runs WHERE run_id = ? AND kind = 'unit'").run(runId);
       const statement = this.connection.prepare(`
         INSERT INTO app_runs(
           id, run_id, name, working_directory, test_command, coverage_format,

@@ -20,6 +20,13 @@ function formatDate(value: string | null) {
   return value ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)) : "—";
 }
 
+/** What a run tested, for the run history table. */
+function runScope(run: RunSummary): string {
+  if (!run.includeUnitTests) return "Endpoint suites";
+  const apps = run.selectedApps ? run.selectedApps.join(", ") : "All apps";
+  return run.includeEndpointSuites ? `${apps} + endpoint suites` : apps;
+}
+
 export function RepositoryDetailPage() {
   const { repositoryId = "" } = useParams();
   const navigate = useNavigate();
@@ -29,6 +36,7 @@ export function RepositoryDetailPage() {
   const [running, setRunning] = useState(false);
   const [selectedApps, setSelectedApps] = useState<string[]>([]);
   const [useLocalWorkingTree, setUseLocalWorkingTree] = useState(false);
+  const [includeEndpointSuites, setIncludeEndpointSuites] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [appFilter, setAppFilter] = useState("");
   const [namingGroup, setNamingGroup] = useState(false);
@@ -50,6 +58,8 @@ export function RepositoryDetailPage() {
     activeRunStatuses.includes(candidate.status)
   );
   const activeRunId = activeRun?.id;
+  // Endpoint suites run from a fresh clone, so they are off for local working tree runs.
+  const endpointSuitesAvailable = Boolean(repository?.endpointSuites?.length) && !useLocalWorkingTree;
 
   useEffect(() => {
     if (!activeRunId) return;
@@ -154,8 +164,7 @@ export function RepositoryDetailPage() {
     }
   };
 
-  const startRun = async (event: FormEvent) => {
-    event.preventDefault();
+  const queueRun = async (suites: { unitTests: boolean; endpointSuites: boolean }) => {
     setRunning(true);
     setError("");
     try {
@@ -163,11 +172,13 @@ export function RepositoryDetailPage() {
         method: "POST",
         body: JSON.stringify({
           ref: ref.trim() || undefined,
-          useLocalWorkingTree: useLocalWorkingTree || undefined,
+          useLocalWorkingTree: (suites.unitTests && useLocalWorkingTree) || undefined,
           apps:
-            repository && selectedApps.length < repository.selectableApps.length
+            suites.unitTests && repository && selectedApps.length < repository.selectableApps.length
               ? selectedApps
-              : undefined
+              : undefined,
+          unitTests: suites.unitTests ? undefined : false,
+          endpointSuites: suites.endpointSuites || undefined
         })
       });
       navigate(`/runs/${response.run.id}`);
@@ -175,6 +186,11 @@ export function RepositoryDetailPage() {
       setError(caught instanceof Error ? caught.message : "Unable to start run");
       setRunning(false);
     }
+  };
+
+  const startRun = (event: FormEvent) => {
+    event.preventDefault();
+    void queueRun({ unitTests: true, endpointSuites: endpointSuitesAvailable && includeEndpointSuites });
   };
 
   const deleteRepository = async () => {
@@ -295,11 +311,39 @@ export function RepositoryDetailPage() {
                 {activeRun.cancelRequested || stopping ? "Stopping…" : "Stop run"}
               </button>
             )}
+            {endpointSuitesAvailable && (
+              <button
+                type="button"
+                className="button button-secondary"
+                disabled={running || active}
+                onClick={() => void queueRun({ unitTests: false, endpointSuites: true })}
+                title="Run only the MySQL endpoint suites, without the unit tests"
+              >
+                Run endpoint suites
+              </button>
+            )}
             <button className="button button-primary" disabled={running || active || (selectableApps.length > 0 && selectedApps.length === 0)}>
               <Icon name="play" size={14} />
-              {running ? "Queueing…" : active ? "Run already active" : `Run ${selectedApps.length === selectableApps.length ? "all" : selectedApps.length} app${selectedApps.length === 1 ? "" : "s"} →`}
+              {running ? "Queueing…" : active ? "Run already active" : `Run ${selectedApps.length === selectableApps.length ? "all" : selectedApps.length} app${selectedApps.length === 1 ? "" : "s"}${endpointSuitesAvailable && includeEndpointSuites ? " + endpoint suites" : ""} →`}
             </button>
           </div>
+          {endpointSuitesAvailable && (
+            <label className="local-source-toggle">
+              <input
+                type="checkbox"
+                checked={includeEndpointSuites}
+                onChange={(event) => setIncludeEndpointSuites(event.target.checked)}
+              />
+              <span>
+                <strong>Also run the MySQL endpoint suites</strong>
+                <small>
+                  After the unit tests, runs {repository.endpointSuites.map((spec) => spec.split("/").pop()).join(", ")}{" "}
+                  through the repository&apos;s test runner with a disposable MySQL database, which is removed afterwards.
+                  Expect about 5 minutes per suite.
+                </small>
+              </span>
+            </label>
+          )}
           {repository.localPath && (
             <label className="local-source-toggle">
               <input
@@ -566,7 +610,7 @@ export function RepositoryDetailPage() {
         <div className="panel-heading"><div><span className="eyebrow">Retained history</span><h2>Recent runs</h2></div><span className="muted">{repository.runs.length} retained runs</span></div>
         {repository.runs.length === 0 ? <p className="empty-copy">No runs yet. Start one above.</p> : (
           <div className="table-scroll"><table className="history-table"><thead><tr><th>Status</th><th>Ref</th><th>Commit</th><th>Apps</th><th>Started</th><th></th></tr></thead><tbody>
-            {repository.runs.map((run) => <tr key={run.id}><td><StatusBadge status={run.status} /></td><td><code>{run.useLocalWorkingTree ? "local working tree" : run.requestedRef}</code></td><td><code>{run.resolvedSha?.slice(0, 8) ?? "—"}{run.dirty ? "+dirty" : ""}</code></td><td>{run.selectedApps ? run.selectedApps.join(", ") : "All apps"}</td><td>{formatDate(run.startedAt ?? run.createdAt)}</td><td><Link to={`/runs/${run.id}`}>Details →</Link></td></tr>)}
+            {repository.runs.map((run) => <tr key={run.id}><td><StatusBadge status={run.status} /></td><td><code>{run.useLocalWorkingTree ? "local working tree" : run.requestedRef}</code></td><td><code>{run.resolvedSha?.slice(0, 8) ?? "—"}{run.dirty ? "+dirty" : ""}</code></td><td>{runScope(run)}</td><td>{formatDate(run.startedAt ?? run.createdAt)}</td><td><Link to={`/runs/${run.id}`}>Details →</Link></td></tr>)}
           </tbody></table></div>
         )}
       </section>

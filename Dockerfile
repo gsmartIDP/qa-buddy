@@ -26,6 +26,11 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/* \
   && npm install --global pnpm@9.15.4
 
+# The Docker CLI and Compose, so the worker can run a repository's container
+# test runner (MySQL endpoint suites) against the host's Docker.
+COPY --from=docker:27.5.1-cli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker:27.5.1-cli /usr/local/libexec/docker/cli-plugins /usr/local/libexec/docker/cli-plugins
+
 WORKDIR /app
 COPY --from=build /app /app
 RUN chmod 0555 /app/docker/git-askpass.sh
