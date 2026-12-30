@@ -26,7 +26,8 @@ const worker = new QaBuddyWorker({
   workspaceVolume: process.env.QA_BUDDY_WORKSPACE_VOLUME ?? "qa-buddy-workspaces",
   localSourceDirectory,
   githubToken,
-  historyLimit
+  historyLimit,
+  endpointDirectory: process.env.QA_BUDDY_ENDPOINT_DIR || undefined
 });
 
 const shutdown = async (): Promise<void> => {

@@ -66,7 +66,11 @@ export function CoverageTable({ appRuns, compact = false }: { appRuns: AppRun[];
             <tr key={app.id}>
               <td>
                 <strong>{app.name}</strong>
-                {!compact && <small className="cell-subtitle">{app.workingDirectory}</small>}
+                {!compact && (
+                  <small className="cell-subtitle">
+                    {app.kind === "endpoint" ? `MySQL endpoint suite · ${app.workingDirectory}` : app.workingDirectory}
+                  </small>
+                )}
               </td>
               <td>
                 <StatusBadge status={app.status} />

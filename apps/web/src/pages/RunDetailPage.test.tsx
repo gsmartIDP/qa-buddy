@@ -13,6 +13,7 @@ function appRun(name: string, position: number): AppRun {
   return {
     id: `app-run-${position}`,
     runId: "run-original",
+    kind: "unit",
     name,
     workingDirectory: `apps/${name.toLowerCase()}`,
     testCommand: "pnpm test",
@@ -42,6 +43,8 @@ function runFixture(status: RunStatus = "passed", selectedApps: string[] | null 
     status,
     error: null,
     selectedApps,
+    includeUnitTests: true,
+    includeEndpointSuites: false,
     createdAt: "2026-09-09T12:00:00.000Z",
     startedAt: "2026-09-09T12:00:00.000Z",
     finishedAt: status === "passed" ? "2026-09-09T12:01:00.000Z" : null,
@@ -60,7 +63,9 @@ function runFixture(status: RunStatus = "passed", selectedApps: string[] | null 
       environmentAllowlist: [],
       autoDetect: true,
       apps: [],
-      selectedApps
+      selectedApps,
+      includeUnitTests: true,
+      includeEndpointSuites: false
     }
   };
 }

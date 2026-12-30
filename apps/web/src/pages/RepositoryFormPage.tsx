@@ -19,6 +19,7 @@ const initialValue: RepositoryInput = {
   localPath: undefined,
   additionalWorkspaces: [],
   excludedWorkspaces: [],
+  endpointSuites: [],
   runnerImage: "node:22-bookworm",
   setupCommand: "npm ci",
   buildCommand: undefined,
@@ -38,6 +39,7 @@ export function RepositoryFormPage() {
   const [environmentNames, setEnvironmentNames] = useState("");
   const [workspaceNames, setWorkspaceNames] = useState("");
   const [excludedNames, setExcludedNames] = useState("");
+  const [endpointSuiteNames, setEndpointSuiteNames] = useState("");
   const [loading, setLoading] = useState(Boolean(repositoryId));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -53,6 +55,7 @@ export function RepositoryFormPage() {
           localPath: repository.localPath,
           additionalWorkspaces: repository.additionalWorkspaces ?? [],
           excludedWorkspaces: repository.excludedWorkspaces ?? [],
+          endpointSuites: repository.endpointSuites ?? [],
           runnerImage: repository.runnerImage,
           setupCommand: repository.setupCommand,
           buildCommand: repository.buildCommand,
@@ -67,6 +70,7 @@ export function RepositoryFormPage() {
         setEnvironmentNames(repository.environmentAllowlist.join(", "));
         setWorkspaceNames((repository.additionalWorkspaces ?? []).join(", "));
         setExcludedNames((repository.excludedWorkspaces ?? []).join(", "));
+        setEndpointSuiteNames((repository.endpointSuites ?? []).join(", "));
       })
       .catch((caught: Error) => setError(caught.message))
       .finally(() => setLoading(false));
@@ -101,7 +105,11 @@ export function RepositoryFormPage() {
             .split(",")
             .map((name) => name.trim().replace(/\/+$/, ""))
             .filter(Boolean)
-        : []
+        : [],
+      endpointSuites: endpointSuiteNames
+        .split(",")
+        .map((name) => name.trim())
+        .filter(Boolean)
     };
     try {
       const response = await api<{ repository: Repository }>(
@@ -457,6 +465,20 @@ export function RepositoryFormPage() {
               ))}
             </div>
           )}
+          <label className="field-span additional-workspaces">
+            <span>MySQL endpoint suites</span>
+            <input
+              value={endpointSuiteNames}
+              onChange={(event) => setEndpointSuiteNames(event.target.value)}
+              placeholder="test/runner/examples/rpm-api-endpoints.json, test/runner/examples/idp-api-endpoints.json"
+              autoComplete="off"
+            />
+            <small>
+              Comma-separated run specs for the repository&apos;s container test runner, run as{" "}
+              <code>node test/runner/run.mjs run &lt;spec&gt;</code>. They start a disposable MySQL database, so they only
+              run when you ask for them on the repository page. They report tests, not coverage.
+            </small>
+          </label>
         </section>
 
         <div className="form-actions">

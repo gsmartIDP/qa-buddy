@@ -31,7 +31,7 @@ export const apiEndpoints: ApiEndpoint[] = [
   { method: "PATCH", path: "/api/repositories/:repositoryId", summary: "Update a repository configuration." },
   { method: "DELETE", path: "/api/repositories/:repositoryId", summary: "Delete a repository and everything recorded for it." },
 
-  { method: "POST", path: "/api/repositories/:repositoryId/runs", summary: "Queue a run. Body: { ref?, apps?, useLocalWorkingTree? }." },
+  { method: "POST", path: "/api/repositories/:repositoryId/runs", summary: "Queue a run. Body: { ref?, apps?, useLocalWorkingTree?, unitTests? (default true), endpointSuites? (default false) }. Endpoint suites start a disposable MySQL database through the repository's container test runner." },
   { method: "GET", path: "/api/repositories/:repositoryId/runs", summary: "Retained runs for one repository." },
   { method: "GET", path: "/api/runs/:runId", summary: "One run with per-app status, coverage, and test results." },
   { method: "POST", path: "/api/runs/:runId/cancel", summary: "Stop a queued or running run." },

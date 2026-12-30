@@ -145,6 +145,28 @@ Runs against a local working tree record the `HEAD` commit and are marked dirty 
 
 Local runs are for iterating before you push. Anything you intend to keep should still be pushed and run against its branch.
 
+## MySQL endpoint suites
+
+Unit runs use only what each app's own test command needs, which for ID Plans means SQLite. Endpoint suites test against a real MySQL database, through the repository's own container test runner (`test/runner/run.mjs`). They are off by default and never start a database unless you ask for them.
+
+List the runner specs in the repository's **MySQL endpoint suites** setting, comma-separated, for example `test/runner/examples/rpm-api-endpoints.json, test/runner/examples/idp-api-endpoints.json`. The repository page then shows:
+
+- **Run endpoint suites**, which runs only the suites. It skips the unit checkout, install, and build.
+- **Also run the MySQL endpoint suites**, a checkbox that adds them after the unit tests in a normal run, on the same commit.
+
+For each suite the worker runs `node test/runner/run.mjs run <spec>` from a fresh clone. The runner builds its image, starts MySQL, applies the Liquibase changelog, seeds it, runs the suite, and removes its containers and image. Each suite gets its own disposable database. QA Buddy reads the Jest report from `test/runner/artifacts/` and shows each suite as a row in the run, with its tests but no coverage. Suites never appear in coverage history, Movement, or coverage gaps. Expect about 5 minutes per suite; most of that is the runner building its stack.
+
+The runner gets only `TEST_ENV_SOURCE=example` (the checked-in disposable app settings), `LIQUIBASE_PULL=missing`, and a `TEST_PLATFORM` matching the machine, plus `PATH`, `HOME`, and `DOCKER_HOST`. It never receives the GitHub token or your `.env.local` files.
+
+Two things to know:
+
+- **Liquibase image.** It comes from ECR, and QA Buddy has no AWS credentials. Log in to ECR and pull the image once on this machine (see the repository's `schema/README.md`); QA Buddy then uses that copy. If it is missing, the run log says so.
+- **Checkout folder.** The runner's Compose services bind-mount folders from the checkout, so endpoint suites are cloned into a host folder that is mounted at the same path inside the worker: `~/.qa-buddy/endpoint-suites` unless `QA_BUDDY_ENDPOINT_DIR` is set in `.env`. Each run's folder is removed when it finishes. Rebuild after updating QA Buddy, since the worker image now includes the Docker CLI: `docker compose up -d --build`.
+
+Endpoint suites are not available for local working tree runs, because the runner needs a writable checkout of a commit.
+
+Stopping a run sends the runner `SIGTERM`, and it removes its containers before exiting. The worker allows two minutes for this when it shuts down. If the worker is killed outright mid-suite, leftover containers are named after the runner's `idp-…` Compose project; remove them with `docker compose -p <project> down -v`.
+
 ## Environment pass-through
 
 Values belong in `.env`, not in the dashboard. Add only their names to a repository's environment allowlist. The worker reads those values and passes only the selected variables into that repository's runner. Values are redacted from logs.
@@ -372,6 +394,8 @@ Compose runs two services from one image:
 - `worker` claims one queued run at a time, clones the requested ref, starts a disposable runner container, streams its output, parses coverage, and cleans up. When no run is queued it picks up slice builds, which only read source in the worker itself and never start a runner container.
 
 The worker also bind-mounts `QA_BUDDY_LOCAL_SOURCE_ROOT` read-only at `/local-source` when that variable is set. Runner containers never receive that mount; the worker copies the archived checkout into the disposable workspace volume instead.
+
+For endpoint suites the worker runs the repository's container test runner itself, using the Docker CLI against the same socket, from a checkout in `QA_BUDDY_ENDPOINT_DIR` (a host folder mounted at the same path). That runner starts its own MySQL and app containers. Only its runner settings and basic paths are passed to it, never the GitHub token.
 
 The worker mounts `/var/run/docker.sock`. Access to that socket is effectively host-level Docker control. QA Buddy is intentionally a trusted, local, single-user tool: do not expose it publicly and do not configure repositories you do not trust. Runner containers do not receive the Docker socket, the persistent data volume, or the GitHub clone token, but repository commands can access the network and the temporary checkout.
 

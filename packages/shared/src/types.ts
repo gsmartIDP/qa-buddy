@@ -18,6 +18,13 @@ export type AppRunStatus =
   | "failed"
   | "skipped";
 
+/**
+ * What an app run tested: an app's unit tests (with coverage), or a MySQL
+ * endpoint suite run through the repository's container test runner (tests
+ * only, no coverage).
+ */
+export type AppRunKind = "unit" | "endpoint";
+
 export interface AppInput {
   name: string;
   workingDirectory: string;
@@ -46,6 +53,13 @@ export interface RepositoryInput {
    * test script, for example `apps/user-crm-sync`.
    */
   excludedWorkspaces: string[];
+  /**
+   * Run specs for the repository's container test runner, relative to the
+   * repository root, for example `test/runner/examples/rpm-api-endpoints.json`.
+   * Each runs as `node test/runner/run.mjs run <spec>` with a disposable MySQL
+   * database, only when a run asks for endpoint suites.
+   */
+  endpointSuites?: string[];
   runnerImage: string;
   setupCommand?: string;
   buildCommand?: string;
@@ -68,6 +82,10 @@ export interface RepositoryInput {
 
 export interface RunConfigurationSnapshot extends RepositoryInput {
   selectedApps: string[] | null;
+  /** False for a run of endpoint suites only. */
+  includeUnitTests: boolean;
+  /** True when the run also starts MySQL and runs the endpoint suites. */
+  includeEndpointSuites: boolean;
 }
 
 export interface AppConfiguration extends AppInput {
@@ -268,6 +286,7 @@ export interface KnownBugSnapshot {
 export interface AppRun {
   id: string;
   runId: string;
+  kind: AppRunKind;
   name: string;
   workingDirectory: string;
   testCommand: string;
@@ -298,6 +317,8 @@ export interface RunSummary {
   status: RunStatus;
   error: string | null;
   selectedApps: string[] | null;
+  includeUnitTests: boolean;
+  includeEndpointSuites: boolean;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
@@ -324,6 +345,7 @@ export interface Repository {
    * test script, for example `apps/user-crm-sync`.
    */
   excludedWorkspaces: string[];
+  endpointSuites: string[];
   runnerImage: string;
   setupCommand?: string;
   buildCommand?: string;

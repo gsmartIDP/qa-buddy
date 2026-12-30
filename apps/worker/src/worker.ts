@@ -1,4 +1,10 @@
 import { githubCommitSource, ingestCommits, type CommitSource } from "./commits.js";
+import {
+  EndpointSuiteProcess,
+  endpointRunnerEnvironment,
+  readEndpointReports,
+  serviceLogTail
+} from "./endpoint-suites.js";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import Docker from "dockerode";
@@ -63,6 +69,12 @@ export interface WorkerOptions {
   idleTimeoutMs?: number;
   /** Overrides how each app's time limit is derived from its history. */
   appTimeLimit?: (recentPassingDurationsMs: number[]) => AppTimeLimit;
+  /**
+   * Where endpoint suite checkouts go. It must be a host directory mounted at
+   * the same path in the worker, because the repository's test runner starts
+   * Docker Compose services that bind-mount folders from the checkout.
+   */
+  endpointDirectory?: string;
 }
 
 export type CoverageSnapshotSkipReason = "no-coverage" | "local-working-tree" | "no-files";
@@ -91,6 +103,7 @@ export function coverageSnapshotSkipReason(options: {
 export class QaBuddyWorker {
   private stopping = false;
   private activeRunner: DockerRunner | null = null;
+  private activeEndpointSuite: EndpointSuiteProcess | null = null;
 
   constructor(private readonly options: WorkerOptions) {}
 
@@ -124,6 +137,8 @@ export class QaBuddyWorker {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    // Let the endpoint runner remove its containers before the worker exits.
+    await this.activeEndpointSuite?.stop("QA Buddy worker is shutting down");
     if (this.activeRunner) {
       await this.activeRunner.remove().catch(() => undefined);
     }
@@ -249,7 +264,7 @@ export class QaBuddyWorker {
       const knownBugs = findKnownBugs(
         repositoryDirectory,
         appRun.workingDirectory,
-        appRuns.map((app) => app.workingDirectory),
+        appRuns.filter((app) => app.kind === "unit").map((app) => app.workingDirectory),
         testResults
       );
       testResults.knownBugs = knownBugs;
@@ -324,6 +339,112 @@ export class QaBuddyWorker {
     if (result.error) logger.line(`Commit history paused: ${result.error}. It resumes on the next run.`);
   }
 
+  private endpointRunDirectory(runId: string): string {
+    if (!this.options.endpointDirectory) {
+      throw new Error(
+        "Endpoint suites are not enabled: the worker needs QA_BUDDY_ENDPOINT_DIR, a host directory mounted at the same path (see docker-compose.yml)"
+      );
+    }
+    const root = path.resolve(this.options.endpointDirectory);
+    const runDirectory = path.resolve(root, runId);
+    if (path.dirname(runDirectory) !== root) throw new Error("Invalid endpoint suite workspace path");
+    return runDirectory;
+  }
+
+  /** A plain clone for the test runner, which installs dependencies inside its own image. */
+  private async cloneForEndpointSuites(
+    run: RunDetail,
+    ref: string,
+    logger: RunLogger,
+    deadline: number
+  ): Promise<{ repositoryDirectory: string; resolvedSha: string }> {
+    logger.line("Cloning for endpoint suites");
+    return await cloneRepository({
+      githubUrl: run.configurationSnapshot.githubUrl,
+      ref,
+      runDirectory: this.endpointRunDirectory(run.id),
+      githubToken: this.options.githubToken,
+      logger,
+      timeoutMs: () => this.remaining(deadline)
+    });
+  }
+
+  /**
+   * Runs each endpoint suite through the repository's container test runner,
+   * which starts and removes its own MySQL database. Returns how many failed.
+   */
+  private async runEndpointSuites(
+    suites: AppRun[],
+    repositoryDirectory: string,
+    logger: RunLogger,
+    deadline: number,
+    ensureRunning: () => void
+  ): Promise<number> {
+    let failures = 0;
+    const environment = endpointRunnerEnvironment();
+    for (const suite of suites) {
+      ensureRunning();
+      this.options.database.startAppRun(suite.id);
+      logger.line(`Running endpoint suite ${suite.name} with a disposable MySQL database`);
+      const runner = new EndpointSuiteProcess();
+      this.activeEndpointSuite = runner;
+      let outcome;
+      try {
+        outcome = await runner.run({
+          repositoryDirectory,
+          spec: suite.workingDirectory,
+          logger,
+          environment,
+          timeoutMs: this.remaining(deadline),
+          idleMs: this.options.idleTimeoutMs ?? IDLE_TIMEOUT_MS
+        });
+      } finally {
+        this.activeEndpointSuite = null;
+      }
+      ensureRunning();
+
+      let testResults: TestResults | null = null;
+      let testResultsError: string | null = null;
+      if (outcome.composeProject) {
+        try {
+          testResults = readEndpointReports(repositoryDirectory, outcome.composeProject);
+          if (!testResults) testResultsError = "The endpoint suite did not produce a Jest report";
+        } catch (error) {
+          testResultsError = error instanceof Error ? error.message : "Unable to parse the endpoint suite report";
+        }
+        if (outcome.exitCode !== 0) {
+          const serviceLogs = serviceLogTail(repositoryDirectory, outcome.composeProject);
+          if (serviceLogs) logger.line(`Last lines of the ${suite.name} service logs:\n${serviceLogs}`);
+        }
+      } else {
+        testResultsError = "The test runner did not start a Compose project";
+      }
+      if (outcome.needsLiquibaseImage) {
+        logger.line(
+          "The Liquibase image could not be pulled. QA Buddy has no AWS credentials: log in to ECR on this machine and pull the image (see schema/README.md in the repository), then run again."
+        );
+      }
+      if (testResults) {
+        logger.line(
+          `${suite.name} test cases: ${testResults.passed} passed, ${testResults.failed} failed, ${testResults.skipped} skipped, ${testResults.todo} todo`
+        );
+      }
+      const passed = outcome.exitCode === 0 && testResults !== null && testResults.failed === 0;
+      if (!passed) failures += 1;
+      this.options.database.finishAppRun(suite.id, {
+        status: passed ? "passed" : "failed",
+        exitCode: outcome.exitCode,
+        coverage: null,
+        testResults,
+        testResultsError,
+        coverageError: passed
+          ? null
+          : (outcome.failure ?? (outcome.exitCode === 0 ? testResultsError : `The endpoint suite exited with code ${outcome.exitCode}`))
+      });
+    }
+    return failures;
+  }
+
   private async archiveLocalSource(
     run: RunDetail,
     runDirectory: string,
@@ -363,6 +484,10 @@ export class QaBuddyWorker {
     let appTimeouts = 0;
     let appRuns = run.appRuns;
     let cancelled = false;
+    const includeUnitTests = run.configurationSnapshot.includeUnitTests;
+    const includeEndpointSuites = run.configurationSnapshot.includeEndpointSuites;
+    let endpointCheckout: string | null = null;
+    let endpointFailures = 0;
     // Per-file coverage by app directory, so slices spanning several backends
     // get one point per run built from all of them.
     const sliceCoverage = new Map<string, CoverageFileEntry[]>();
@@ -380,6 +505,7 @@ export class QaBuddyWorker {
       cancelled = true;
       logger.line("Stop requested; terminating the runner");
       void this.activeRunner?.stop().catch(() => undefined);
+      void this.activeEndpointSuite?.stop();
     }, this.options.cancellationPollMs ?? 1_000);
     const ensureRunning = (): void => {
       if (cancelled) throw new RunCancelledError();
@@ -392,10 +518,15 @@ export class QaBuddyWorker {
         : `Requested ref: ${run.requestedRef}`
     );
     logger.line(
-      run.configurationSnapshot.selectedApps
-        ? `Selected apps: ${run.configurationSnapshot.selectedApps.join(", ")}`
-        : "Selected apps: all detected or configured apps"
+      !includeUnitTests
+        ? "Unit tests: not part of this run"
+        : run.configurationSnapshot.selectedApps
+          ? `Selected apps: ${run.configurationSnapshot.selectedApps.join(", ")}`
+          : "Selected apps: all detected or configured apps"
     );
+    if (includeEndpointSuites) {
+      logger.line(`Endpoint suites: ${(run.configurationSnapshot.endpointSuites ?? []).join(", ")}`);
+    }
     logger.line(githubAuthenticationMessage(this.options.githubToken));
     logger.line(githubRegistryAuthenticationMessage(process.env.GITHUB_IDP_REGISTRY));
     if (process.env.GITHUB_IDP_REGISTRY && !environment.GITHUB_IDP_REGISTRY) {
@@ -403,7 +534,12 @@ export class QaBuddyWorker {
     }
 
     try {
-      const source = run.useLocalWorkingTree
+      const source = !includeUnitTests
+        ? await this.cloneForEndpointSuites(run, run.requestedRef, logger, deadline).then((checkout) => {
+            endpointCheckout = checkout.repositoryDirectory;
+            return { ...checkout, dirty: false };
+          })
+        : run.useLocalWorkingTree
         ? await this.archiveLocalSource(run, runDirectory, logger, deadline)
         : {
             ...(await cloneRepository({
@@ -429,187 +565,213 @@ export class QaBuddyWorker {
           : `Resolved commit: ${source.resolvedSha}`
       );
 
-      if (run.configurationSnapshot.autoDetect) {
-        const detection = await detectPnpmWorkspaceApps(
-          repositoryDirectory,
-          run.configurationSnapshot.testWorkerLimit,
-          run.configurationSnapshot.additionalWorkspaces ?? [],
-          run.configurationSnapshot.excludedWorkspaces ?? []
-        );
-        logger.line(
-          `Detected ${detection.apps.length} testable app${detection.apps.length === 1 ? "" : "s"} across ${detection.workspaceCount} pnpm workspace${detection.workspaceCount === 1 ? "" : "s"}${detection.hasTurbo ? " with turbo.json" : ""}`
-        );
-        logger.line(`Auto-detected test worker limit: ${run.configurationSnapshot.testWorkerLimit}`);
-        if (detection.excluded.length) {
-          logger.line(`Excluded workspaces: ${detection.excluded.join(", ")}`);
-        }
-        if (detection.unmatchedExclusions.length) {
+      if (includeUnitTests) {
+        if (run.configurationSnapshot.autoDetect) {
+          const detection = await detectPnpmWorkspaceApps(
+            repositoryDirectory,
+            run.configurationSnapshot.testWorkerLimit,
+            run.configurationSnapshot.additionalWorkspaces ?? [],
+            run.configurationSnapshot.excludedWorkspaces ?? []
+          );
           logger.line(
-            `Warning: excluded workspaces not found in this repository, ignoring: ${detection.unmatchedExclusions.join(", ")}`
+            `Detected ${detection.apps.length} testable app${detection.apps.length === 1 ? "" : "s"} across ${detection.workspaceCount} pnpm workspace${detection.workspaceCount === 1 ? "" : "s"}${detection.hasTurbo ? " with turbo.json" : ""}`
           );
+          logger.line(`Auto-detected test worker limit: ${run.configurationSnapshot.testWorkerLimit}`);
+          if (detection.excluded.length) {
+            logger.line(`Excluded workspaces: ${detection.excluded.join(", ")}`);
+          }
+          if (detection.unmatchedExclusions.length) {
+            logger.line(
+              `Warning: excluded workspaces not found in this repository, ignoring: ${detection.unmatchedExclusions.join(", ")}`
+            );
+          }
+          for (const app of detection.apps) {
+            logger.line(`Detected app ${app.name} at ${app.workingDirectory} using ${app.testCommand}`);
+          }
+          appRuns = this.options.database.setDetectedApps(run.id, detection.apps).appRuns;
+          if (run.configurationSnapshot.selectedApps) {
+            logger.line(`Running ${appRuns.length} selected app${appRuns.length === 1 ? "" : "s"}: ${appRuns.map((app) => app.name).join(", ")}`);
+          }
         }
-        for (const app of detection.apps) {
-          logger.line(`Detected app ${app.name} at ${app.workingDirectory} using ${app.testCommand}`);
-        }
-        appRuns = this.options.database.setDetectedApps(run.id, detection.apps).appRuns;
-        if (run.configurationSnapshot.selectedApps) {
-          logger.line(`Running ${appRuns.length} selected app${appRuns.length === 1 ? "" : "s"}: ${appRuns.map((app) => app.name).join(", ")}`);
-        }
-      }
 
-      const workspaceContainerPath = `/workspaces/${run.id}/repo`;
-      this.activeRunner = new DockerRunner(this.options.docker, {
-        runId: run.id,
-        image: run.configurationSnapshot.runnerImage,
-        workspaceVolume: this.options.workspaceVolume,
-        workspaceContainerPath,
-        environment,
-        logger
-      });
-      await this.activeRunner.start(this.remaining(deadline));
-
-      if (run.configurationSnapshot.setupCommand) {
-        this.options.database.updateRun(run.id, { status: "setup" });
-        logger.line("Running repository setup");
-        const setup = await this.activeRunner.exec(run.configurationSnapshot.setupCommand, workspaceContainerPath, {
-          runRemainingMs: this.remaining(deadline),
-          idleMs: this.options.idleTimeoutMs ?? IDLE_TIMEOUT_MS
+        const workspaceContainerPath = `/workspaces/${run.id}/repo`;
+        this.activeRunner = new DockerRunner(this.options.docker, {
+          runId: run.id,
+          image: run.configurationSnapshot.runnerImage,
+          workspaceVolume: this.options.workspaceVolume,
+          workspaceContainerPath,
+          environment,
+          logger
         });
-        ensureRunning();
-        if (setup.exitCode !== 0) {
-          throw new SetupError(`Setup command exited with code ${setup.exitCode}`);
-        }
-      }
+        await this.activeRunner.start(this.remaining(deadline));
 
-      if (run.configurationSnapshot.buildCommand) {
-        this.options.database.updateRun(run.id, { status: "building" });
-        logger.line("Building repository before tests");
-        const build = await this.activeRunner.exec(run.configurationSnapshot.buildCommand, workspaceContainerPath, {
-          runRemainingMs: this.remaining(deadline),
-          idleMs: this.options.idleTimeoutMs ?? IDLE_TIMEOUT_MS
-        });
-        ensureRunning();
-        if (build.exitCode !== 0) {
-          throw new BuildError(`Build command exited with code ${build.exitCode}`);
-        }
-      }
-
-      this.options.database.updateRun(run.id, { status: "testing" });
-      const passingDurations = this.options.database.recentPassingAppDurations(
-        run.repositoryId,
-        APP_TIME_LIMIT_HISTORY
-      );
-      for (const appRun of appRuns) {
-        ensureRunning();
-        this.options.database.startAppRun(appRun.id);
-        const timeLimit = (this.options.appTimeLimit ?? appTimeLimit)(passingDurations.get(appRun.name) ?? []);
-        logger.line(`Testing ${appRun.name} (time limit ${formatMinutes(timeLimit.limitMs)}: ${timeLimit.basis})`);
-        let exitCode = 1;
-        let coverage: CoverageSummary | null = null;
-        let coverageFormat: CoverageFormat | undefined;
-        let coveragePath: string | undefined;
-        let coverageError: string | null = null;
-        let coverageFiles: CoverageFileEntry[] = [];
-        let testResults: TestResults | null = null;
-        let testResultsError: string | null = null;
-        try {
-          clearAppReports(repositoryDirectory, appRun.workingDirectory, appRun.coveragePath);
-          const result = await this.activeRunner.exec(
-            appRun.testCommand,
-            path.posix.join(workspaceContainerPath, appRun.workingDirectory),
-            {
-              runRemainingMs: this.remaining(deadline),
-              idleMs: this.options.idleTimeoutMs ?? IDLE_TIMEOUT_MS,
-              commandMs: timeLimit.limitMs
-            }
-          );
-          ensureRunning();
-          exitCode = result.exitCode;
-          try {
-            testResults = readTestResults(repositoryDirectory, appRun.workingDirectory);
-            if (testResults) {
-              logger.line(
-                `${appRun.name} test cases: ${testResults.passed} passed, ${testResults.failed} failed, ${testResults.skipped} skipped, ${testResults.todo} todo`
-              );
-              this.recordKnownBugs(run, appRun, appRuns, logger, repositoryDirectory, source.resolvedSha, testResults);
-            } else {
-              testResultsError = "Structured Jest/Vitest test report was not produced";
-            }
-          } catch (error) {
-            testResultsError = error instanceof Error ? error.message : "Unable to parse structured test report";
-            logger.line(`${appRun.name} test result error: ${testResultsError}`);
-          }
-          try {
-            const discovered = run.configurationSnapshot.autoDetect
-              ? discoverCoverageReport(
-                  repositoryDirectory,
-                  appRun.workingDirectory,
-                  appRun.coveragePath
-                )
-              : this.parseCoverage(repositoryDirectory, appRun);
-            coverage = discovered.coverage;
-            coverageFiles = discovered.coverageFiles;
-            coverageFormat = discovered.coverageFormat;
-            coveragePath = discovered.coveragePath;
-          } catch (error) {
-            coverageError = error instanceof Error ? error.message : "Unable to parse coverage report";
-            logger.line(`${appRun.name} coverage error: ${coverageError}`);
-          }
-        } catch (error) {
-          // A stop request kills the runner, which can surface here as a timeout.
-          ensureRunning();
-          if (error instanceof RunnerTimeoutError || error instanceof RunCancelledError) throw error;
-          coverageError = error instanceof Error ? error.message : "Test command failed to execute";
-          if (error instanceof CommandTimeoutError) {
-            appTimeouts += 1;
-            logger.line(`${appRun.name} timed out: ${coverageError}; continuing with the next app`);
-          } else {
-            logger.line(`${appRun.name} command error: ${coverageError}`);
-          }
-        }
-
-        // A suite that ran cleanly with nothing to run (for example a package
-        // mid-migration using --passWithNoTests) is skipped rather than failed,
-        // and its empty coverage never reaches the snapshot.
-        const ranNoTests = exitCode === 0 && testResults !== null && testResults.total === 0;
-        if (ranNoTests) {
-          logger.line(`${appRun.name} reported no tests; skipping it without failing the run`);
-          this.options.database.finishAppRun(appRun.id, {
-            status: "skipped",
-            exitCode,
-            coverage: null,
-            testResults,
-            testResultsError: null,
-            coverageError: "No tests were found in this workspace"
+        if (run.configurationSnapshot.setupCommand) {
+          this.options.database.updateRun(run.id, { status: "setup" });
+          logger.line("Running repository setup");
+          const setup = await this.activeRunner.exec(run.configurationSnapshot.setupCommand, workspaceContainerPath, {
+            runRemainingMs: this.remaining(deadline),
+            idleMs: this.options.idleTimeoutMs ?? IDLE_TIMEOUT_MS
           });
-          continue;
+          ensureRunning();
+          if (setup.exitCode !== 0) {
+            throw new SetupError(`Setup command exited with code ${setup.exitCode}`);
+          }
         }
 
-        const passed = exitCode === 0 && coverage !== null;
-        if (!passed) appFailures += 1;
-        this.recordCoverageSnapshot(run, appRun, logger, source.resolvedSha, {
-          coverage,
-          coverageFiles,
-          coverageFormat,
-          coveragePath
-        });
-        if (coverageFiles.length) sliceCoverage.set(appRun.workingDirectory, coverageFiles);
-        this.options.database.finishAppRun(appRun.id, {
-          status: passed ? "passed" : "failed",
-          exitCode,
-          coverage,
-          coverageFormat,
-          coveragePath,
-          testResults,
-          testResultsError,
-          coverageError: coverageError ?? (exitCode === 0 ? null : `Test command exited with code ${exitCode}`)
-        });
+        if (run.configurationSnapshot.buildCommand) {
+          this.options.database.updateRun(run.id, { status: "building" });
+          logger.line("Building repository before tests");
+          const build = await this.activeRunner.exec(run.configurationSnapshot.buildCommand, workspaceContainerPath, {
+            runRemainingMs: this.remaining(deadline),
+            idleMs: this.options.idleTimeoutMs ?? IDLE_TIMEOUT_MS
+          });
+          ensureRunning();
+          if (build.exitCode !== 0) {
+            throw new BuildError(`Build command exited with code ${build.exitCode}`);
+          }
+        }
+
+        this.options.database.updateRun(run.id, { status: "testing" });
+        const passingDurations = this.options.database.recentPassingAppDurations(
+          run.repositoryId,
+          APP_TIME_LIMIT_HISTORY
+        );
+        for (const appRun of appRuns.filter((app) => app.kind === "unit")) {
+          ensureRunning();
+          this.options.database.startAppRun(appRun.id);
+          const timeLimit = (this.options.appTimeLimit ?? appTimeLimit)(passingDurations.get(appRun.name) ?? []);
+          logger.line(`Testing ${appRun.name} (time limit ${formatMinutes(timeLimit.limitMs)}: ${timeLimit.basis})`);
+          let exitCode = 1;
+          let coverage: CoverageSummary | null = null;
+          let coverageFormat: CoverageFormat | undefined;
+          let coveragePath: string | undefined;
+          let coverageError: string | null = null;
+          let coverageFiles: CoverageFileEntry[] = [];
+          let testResults: TestResults | null = null;
+          let testResultsError: string | null = null;
+          try {
+            clearAppReports(repositoryDirectory, appRun.workingDirectory, appRun.coveragePath);
+            const result = await this.activeRunner.exec(
+              appRun.testCommand,
+              path.posix.join(workspaceContainerPath, appRun.workingDirectory),
+              {
+                runRemainingMs: this.remaining(deadline),
+                idleMs: this.options.idleTimeoutMs ?? IDLE_TIMEOUT_MS,
+                commandMs: timeLimit.limitMs
+              }
+            );
+            ensureRunning();
+            exitCode = result.exitCode;
+            try {
+              testResults = readTestResults(repositoryDirectory, appRun.workingDirectory);
+              if (testResults) {
+                logger.line(
+                  `${appRun.name} test cases: ${testResults.passed} passed, ${testResults.failed} failed, ${testResults.skipped} skipped, ${testResults.todo} todo`
+                );
+                this.recordKnownBugs(run, appRun, appRuns, logger, repositoryDirectory, source.resolvedSha, testResults);
+              } else {
+                testResultsError = "Structured Jest/Vitest test report was not produced";
+              }
+            } catch (error) {
+              testResultsError = error instanceof Error ? error.message : "Unable to parse structured test report";
+              logger.line(`${appRun.name} test result error: ${testResultsError}`);
+            }
+            try {
+              const discovered = run.configurationSnapshot.autoDetect
+                ? discoverCoverageReport(
+                    repositoryDirectory,
+                    appRun.workingDirectory,
+                    appRun.coveragePath
+                  )
+                : this.parseCoverage(repositoryDirectory, appRun);
+              coverage = discovered.coverage;
+              coverageFiles = discovered.coverageFiles;
+              coverageFormat = discovered.coverageFormat;
+              coveragePath = discovered.coveragePath;
+            } catch (error) {
+              coverageError = error instanceof Error ? error.message : "Unable to parse coverage report";
+              logger.line(`${appRun.name} coverage error: ${coverageError}`);
+            }
+          } catch (error) {
+            // A stop request kills the runner, which can surface here as a timeout.
+            ensureRunning();
+            if (error instanceof RunnerTimeoutError || error instanceof RunCancelledError) throw error;
+            coverageError = error instanceof Error ? error.message : "Test command failed to execute";
+            if (error instanceof CommandTimeoutError) {
+              appTimeouts += 1;
+              logger.line(`${appRun.name} timed out: ${coverageError}; continuing with the next app`);
+            } else {
+              logger.line(`${appRun.name} command error: ${coverageError}`);
+            }
+          }
+
+          // A suite that ran cleanly with nothing to run (for example a package
+          // mid-migration using --passWithNoTests) is skipped rather than failed,
+          // and its empty coverage never reaches the snapshot.
+          const ranNoTests = exitCode === 0 && testResults !== null && testResults.total === 0;
+          if (ranNoTests) {
+            logger.line(`${appRun.name} reported no tests; skipping it without failing the run`);
+            this.options.database.finishAppRun(appRun.id, {
+              status: "skipped",
+              exitCode,
+              coverage: null,
+              testResults,
+              testResultsError: null,
+              coverageError: "No tests were found in this workspace"
+            });
+            continue;
+          }
+
+          const passed = exitCode === 0 && coverage !== null;
+          if (!passed) appFailures += 1;
+          this.recordCoverageSnapshot(run, appRun, logger, source.resolvedSha, {
+            coverage,
+            coverageFiles,
+            coverageFormat,
+            coveragePath
+          });
+          if (coverageFiles.length) sliceCoverage.set(appRun.workingDirectory, coverageFiles);
+          this.options.database.finishAppRun(appRun.id, {
+            status: passed ? "passed" : "failed",
+            exitCode,
+            coverage,
+            coverageFormat,
+            coveragePath,
+            testResults,
+            testResultsError,
+            coverageError: coverageError ?? (exitCode === 0 ? null : `Test command exited with code ${exitCode}`)
+          });
+        }
       }
 
-      if (appFailures > 0) {
+      if (includeEndpointSuites) {
+        ensureRunning();
+        this.options.database.updateRun(run.id, { status: "testing" });
+        if (!endpointCheckout) {
+          // Test the same commit the unit tests did, even if the branch moved.
+          endpointCheckout = (await this.cloneForEndpointSuites(run, source.resolvedSha, logger, deadline))
+            .repositoryDirectory;
+          ensureRunning();
+        }
+        endpointFailures = await this.runEndpointSuites(
+          appRuns.filter((appRun) => appRun.kind === "endpoint"),
+          endpointCheckout,
+          logger,
+          deadline,
+          ensureRunning
+        );
+      }
+
+      if (appFailures > 0 || endpointFailures > 0) {
+        const problems = [
+          appFailures > 0
+            ? `${appFailures} app${appFailures === 1 ? "" : "s"} did not produce a passing test and coverage result${appTimeouts > 0 ? ` (${appTimeouts} timed out)` : ""}`
+            : null,
+          endpointFailures > 0 ? `${endpointFailures} endpoint suite${endpointFailures === 1 ? "" : "s"} failed` : null
+        ].filter(Boolean);
         this.options.database.updateRun(run.id, {
           status: "failed",
-          error: `${appFailures} app${appFailures === 1 ? "" : "s"} did not produce a passing test and coverage result${appTimeouts > 0 ? ` (${appTimeouts} timed out)` : ""}`,
+          error: problems.join("; "),
           finished: true
         });
       } else {
@@ -652,6 +814,9 @@ export class QaBuddyWorker {
         this.activeRunner = null;
       }
       rmSync(runDirectory, { recursive: true, force: true });
+      if (includeEndpointSuites && this.options.endpointDirectory) {
+        rmSync(this.endpointRunDirectory(run.id), { recursive: true, force: true });
+      }
       logger.line("Removed temporary checkout");
       await this.recordCommits(run, logger);
 

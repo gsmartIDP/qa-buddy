@@ -82,7 +82,9 @@ export function RunDetailPage() {
         method: "POST",
         body: JSON.stringify({
           ref: run.requestedRef,
-          apps: run.selectedApps ?? undefined
+          apps: run.selectedApps ?? undefined,
+          unitTests: run.includeUnitTests ? undefined : false,
+          endpointSuites: run.includeEndpointSuites || undefined
         })
       });
       navigate(`/runs/${response.run.id}`);
@@ -116,7 +118,7 @@ export function RunDetailPage() {
     <div className="page page-wide">
       <div className="breadcrumbs"><Link to="/activity">Run history</Link><span>/</span><Link to={`/repositories/${run.repositoryId}`}>{run.configurationSnapshot.name}</Link><span>/</span><span>Run {run.id.slice(0, 8)}</span></div>
       <section className="page-heading run-heading">
-        <div><span className="eyebrow">Test run · {run.id.slice(0, 8)}</span><h1>{run.configurationSnapshot.name}</h1><p>Ref <code>{run.requestedRef}</code>{run.resolvedSha && <> at <code>{run.resolvedSha.slice(0, 12)}</code></>} · {run.selectedApps ? <>Selected apps: <code>{run.selectedApps.join(", ")}</code></> : "All apps"}</p></div>
+        <div><span className="eyebrow">Test run · {run.id.slice(0, 8)}</span><h1>{run.configurationSnapshot.name}</h1><p>Ref <code>{run.requestedRef}</code>{run.resolvedSha && <> at <code>{run.resolvedSha.slice(0, 12)}</code></>} · {!run.includeUnitTests ? "Endpoint suites only" : run.selectedApps ? <>Selected apps: <code>{run.selectedApps.join(", ")}</code></> : "All apps"}{run.includeUnitTests && run.includeEndpointSuites && " + endpoint suites"}</p></div>
         <div className="heading-actions run-heading-actions">
           <StatusBadge status={run.status} />
           {isActive && (
@@ -136,7 +138,7 @@ export function RunDetailPage() {
             className="button button-primary"
             onClick={rerun}
             disabled={isActive || rerunning}
-            title={isActive ? "Wait for this run to finish before running it again" : "Queue a fresh run with the same ref and app selection"}
+            title={isActive ? "Wait for this run to finish before running it again" : "Queue a fresh run with the same ref, app selection and endpoint suites"}
           >
             <Icon name="play" size={14} />
             {rerunning ? "Queueing…" : "Re-run"}
@@ -168,7 +170,7 @@ export function RunDetailPage() {
           <div className="run-timing">
             <span>Total <strong>{formatDuration(totalMs)}</strong></span>
             <span>Apps <strong>{formatDuration(appMs)}</strong></span>
-            {/* Whatever the run spent outside the app suites: clone, setup and build. */}
+            {/* Whatever the run spent outside the app and endpoint suites: clone, setup and build. */}
             <span>Checkout, setup and build <strong>{formatDuration(Math.max(0, totalMs - appMs))}</strong></span>
           </div>
         )}

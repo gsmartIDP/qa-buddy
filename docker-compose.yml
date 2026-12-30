@@ -44,9 +44,14 @@ services:
       QA_BUDDY_WORKSPACE_VOLUME: qa-buddy-workspaces
       QA_BUDDY_LOCAL_SOURCE_DIR: /local-source
       RUN_HISTORY_LIMIT: "${RUN_HISTORY_LIMIT:-20}"
+      # Checkouts for MySQL endpoint suites. The repository's test runner starts
+      # Compose services that bind-mount folders from its checkout, so this is a
+      # host directory mounted at the same path inside the worker.
+      QA_BUDDY_ENDPOINT_DIR: ${QA_BUDDY_ENDPOINT_DIR:-${HOME}/.qa-buddy/endpoint-suites}
     volumes:
       - qa-buddy-data:/data
       - qa-buddy-workspaces:/workspaces
+      - ${QA_BUDDY_ENDPOINT_DIR:-${HOME}/.qa-buddy/endpoint-suites}:${QA_BUDDY_ENDPOINT_DIR:-${HOME}/.qa-buddy/endpoint-suites}
       # Read-only host checkouts for local working tree runs. Point
       # QA_BUDDY_LOCAL_SOURCE_ROOT in .env at the directory holding your repos.
       - ${QA_BUDDY_LOCAL_SOURCE_ROOT:-./docker}:/local-source:ro
@@ -58,6 +63,8 @@ services:
       server:
         condition: service_healthy
     restart: unless-stopped
+    # Time for an endpoint suite's runner to remove its containers on shutdown.
+    stop_grace_period: 2m
 
 volumes:
   qa-buddy-data:

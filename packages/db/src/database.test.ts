@@ -248,6 +248,79 @@ describe("QaBuddyDatabase", () => {
     return run;
   }
 
+  describe("endpoint suites", () => {
+    const suites = ["test/runner/examples/rpm-api-endpoints.json", "test/runner/examples/idp-api-endpoints.json"];
+
+    it("adds a row per suite after the apps, named by its spec file", () => {
+      const repository = database.createRepository({ ...input, endpointSuites: suites });
+      const run = database.createRun(repository.id, "main", undefined, false, { unitTests: true, endpointSuites: true });
+
+      expect(run.appRuns.map((app) => [app.kind, app.name, app.workingDirectory])).toEqual([
+        ["unit", "Web", "apps/web"],
+        ["unit", "API", "apps/api"],
+        ["endpoint", "rpm-api-endpoints", suites[0]],
+        ["endpoint", "idp-api-endpoints", suites[1]]
+      ]);
+      expect(run.appRuns[2]?.testCommand).toBe(`node test/runner/run.mjs run ${suites[0]}`);
+      expect(run).toMatchObject({ includeUnitTests: true, includeEndpointSuites: true });
+      expect(database.getRepository(repository.id)?.endpointSuites).toEqual(suites);
+    });
+
+    it("runs only the suites when unit tests are left out", () => {
+      const repository = database.createRepository({ ...input, endpointSuites: suites });
+      const run = database.createRun(repository.id, "main", ["Web"], false, { unitTests: false, endpointSuites: true });
+
+      expect(run.appRuns.map((app) => app.kind)).toEqual(["endpoint", "endpoint"]);
+      expect(run).toMatchObject({ includeUnitTests: false, includeEndpointSuites: true, selectedApps: null });
+    });
+
+    it("keeps the suites when detection replaces the apps", () => {
+      const repository = database.createRepository({ ...input, autoDetect: true, apps: [], endpointSuites: [suites[0]!] });
+      const run = database.createRun(repository.id, "main", undefined, false, { unitTests: true, endpointSuites: true });
+
+      const detected = database.setDetectedApps(run.id, input.apps);
+
+      expect(detected.appRuns.map((app) => [app.kind, app.name])).toEqual([
+        ["unit", "Web"],
+        ["unit", "API"],
+        ["endpoint", "rpm-api-endpoints"]
+      ]);
+    });
+
+    it("refuses suites the repository does not have, or a local working tree run", () => {
+      const repository = database.createRepository({ ...input, localPath: "platform" });
+      expect(() =>
+        database.createRun(repository.id, "main", undefined, false, { unitTests: true, endpointSuites: true })
+      ).toThrow("This repository has no endpoint suites configured");
+
+      database.updateRepository(repository.id, { ...input, localPath: "platform", endpointSuites: suites });
+      expect(() =>
+        database.createRun(repository.id, "main", undefined, true, { unitTests: true, endpointSuites: true })
+      ).toThrow(/not the local working tree/);
+      expect(() =>
+        database.createRun(repository.id, "main", undefined, false, { unitTests: false, endpointSuites: false })
+      ).toThrow(/unit tests, endpoint suites, or both/);
+    });
+
+    it("leaves suite results out of coverage history", () => {
+      const repository = database.createRepository({ ...input, endpointSuites: [suites[0]!] });
+      const run = database.createRun(repository.id, "main", ["Web"], false, { unitTests: true, endpointSuites: true });
+      const testResults = { total: 2, passed: 2, failed: 0, skipped: 0, todo: 0, testCases: [] };
+      const [web, suite] = run.appRuns;
+      database.finishAppRun(web!.id, {
+        status: "passed",
+        exitCode: 0,
+        coverage: { lines: { covered: 5, total: 10, percent: 50 }, statements: null, functions: null, branches: null },
+        testResults
+      });
+      database.finishAppRun(suite!.id, { status: "passed", exitCode: 0, coverage: null, testResults });
+      database.updateRun(run.id, { status: "passed", finished: true });
+
+      expect(database.listCoverageHistory(repository.id).map((entry) => entry.appName)).toEqual(["Web"]);
+      expect(database.getRun(run.id)?.appRuns[1]).toMatchObject({ kind: "endpoint", status: "passed", testResults });
+    });
+  });
+
   it("records coverage history for completed runs and keeps it after pruning", () => {
     const repository = database.createRepository(input);
     const first = finishRunWithCoverage(repository.id, "passed", 4);

@@ -35,6 +35,7 @@ const selectableApps: AppInput[] = [
 function appRun(app: AppInput, status: AppRunStatus, position: number): AppRun {
   return {
     ...app,
+    kind: "unit",
     id: `app-run-${position}`,
     runId: "run-previous",
     position,
@@ -61,6 +62,8 @@ function repositoryFixture(): RepositoryDetail {
     status: "failed" as const,
     error: "2 apps failed",
     selectedApps: null,
+    includeUnitTests: true,
+    includeEndpointSuites: false,
     createdAt: "2026-09-09T12:00:00.000Z",
     startedAt: "2026-09-09T12:00:00.000Z",
     finishedAt: "2026-09-09T12:01:00.000Z",
@@ -83,6 +86,7 @@ function repositoryFixture(): RepositoryDetail {
     timeoutMinutes: 30,
     additionalWorkspaces: [],
     excludedWorkspaces: [],
+    endpointSuites: [],
     environmentAllowlist: [],
     autoDetect: true,
     coverageGoal: null,
@@ -224,6 +228,54 @@ describe("repository app selection", () => {
     expect(JSON.parse(String(postRequest?.[1]?.body))).toEqual({
       ref: "main",
       useLocalWorkingTree: true
+    });
+  });
+
+  it("shows no endpoint suite controls until the repository has suites", async () => {
+    renderPage();
+    await screen.findByText("3 of 3 selected");
+    expect(screen.queryByRole("button", { name: "Run endpoint suites" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: /MySQL endpoint suites/ })).toBeNull();
+  });
+
+  it("runs only the endpoint suites from their own button", async () => {
+    const { fetchMock, user } = renderPage({
+      ...repositoryFixture(),
+      endpointSuites: ["test/runner/examples/rpm-api-endpoints.json"]
+    });
+    await screen.findByText("3 of 3 selected");
+
+    await user.click(screen.getByRole("button", { name: "Run endpoint suites" }));
+
+    await screen.findByText("Run queued");
+    const postRequest = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
+    expect(JSON.parse(String(postRequest?.[1]?.body))).toEqual({
+      ref: "main",
+      unitTests: false,
+      endpointSuites: true
+    });
+  });
+
+  it("adds the endpoint suites to a normal run when asked, and not for the local working tree", async () => {
+    const { fetchMock, user } = renderPage({
+      ...repositoryFixture(),
+      localPath: "platform",
+      endpointSuites: ["test/runner/examples/rpm-api-endpoints.json"]
+    });
+    await screen.findByText("3 of 3 selected");
+
+    await user.click(screen.getByRole("checkbox", { name: /Also run the MySQL endpoint suites/ }));
+    await user.click(screen.getByRole("checkbox", { name: /local working tree/i }));
+    expect(screen.queryByRole("checkbox", { name: /Also run the MySQL endpoint suites/ })).toBeNull();
+    await user.click(screen.getByRole("checkbox", { name: /local working tree/i }));
+
+    await user.click(screen.getByRole("button", { name: /Run all apps \+ endpoint suites/ }));
+
+    await screen.findByText("Run queued");
+    const postRequest = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
+    expect(JSON.parse(String(postRequest?.[1]?.body))).toEqual({
+      ref: "main",
+      endpointSuites: true
     });
   });
 
