@@ -1,5 +1,5 @@
-import { shortAppName, type CoverageTrend } from "@qa-buddy/shared";
-import { chartLayout, formatDelta, linePath, longDate, shortDate, type TrendSummary } from "./trend-model";
+import { exportDate, shortAppName, summaryMetricOrder, type CoverageSummaryTable, type CoverageTrend, type SummaryAbout } from "@qa-buddy/shared";
+import { chartLayout, formatDelta, formatPercent, linePath, longDate, metricLabels, shortDate, type TrendSummary } from "./trend-model";
 
 /**
  * A self-contained image of the current chart view for slides and documents.
@@ -180,7 +180,126 @@ export function buildTrendExportSvg(options: TrendExportOptions): string {
   ].join("\n");
 }
 
-export function exportFileName(repositoryName: string, subtitle: string, generatedAt: Date, extension: "svg" | "png") {
+export interface SummaryExportOptions {
+  repositoryName: string;
+  /** e.g. "Last 30 days" */
+  rangeLabel: string;
+  table: CoverageSummaryTable;
+  about: SummaryAbout;
+  goal: number | null;
+  generatedAt: Date;
+}
+
+/** Splits text into lines that fit `maxWidth`, using the same rough width estimate as the rest of the export. */
+function wrap(value: string, size: number, maxWidth: number): string[] {
+  const lines: string[] = [];
+  let line = "";
+  for (const word of value.split(" ")) {
+    const candidate = line ? `${line} ${word}` : word;
+    if (line && textWidth(candidate, size) > maxWidth) {
+      lines.push(line);
+      line = word;
+    } else line = candidate;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+const changeColors = { up: "#258769", down: "#c14f59" };
+
+/**
+ * The summary table as an image: every scope's latest value per metric, with
+ * its change since the range start underneath. Groups and the overall row are
+ * bold; values below the goal are flagged so a reader sees the gap at a glance.
+ */
+export function buildSummaryExportSvg(options: SummaryExportOptions): string {
+  const { table, goal } = options;
+  const parts: string[] = [];
+  let cursor = pad + 26;
+  parts.push(text(pad, cursor, `${options.repositoryName} · Coverage summary`, { "font-size": 26, "font-weight": 800, fill: colors.text }));
+  cursor += 28;
+  const range = table.since && table.until ? `${options.rangeLabel} · change since ${exportDate(table.since)} (percentage points)` : options.rangeLabel;
+  parts.push(text(pad, cursor, range, { "font-size": 15, fill: colors.muted }));
+  cursor += 40;
+
+  const nameWidth = 400;
+  const metricWidth = (width - pad * 2 - nameWidth) / summaryMetricOrder.length;
+  const columnRight = (index: number) => pad + nameWidth + (index + 1) * metricWidth;
+  parts.push(text(pad, cursor, "APP / AREA", { "font-size": 11, "font-weight": 800, "letter-spacing": 1.2, fill: colors.faint }));
+  summaryMetricOrder.forEach((metric, index) => {
+    parts.push(text(columnRight(index), cursor, metricLabels[metric].toUpperCase(), { "font-size": 11, "font-weight": 800, "letter-spacing": 1.2, fill: colors.faint, "text-anchor": "end" }));
+  });
+  cursor += 14;
+
+  const rowHeight = 44;
+  table.rows.forEach((row, index) => {
+    const previous = table.rows[index - 1];
+    // A heavier rule where the totals end and the individual apps begin.
+    const sectionBreak = previous && previous.kind !== row.kind && (row.kind === "app" || row.kind === "slice");
+    parts.push(`<line x1="${pad}" x2="${width - pad}" y1="${cursor}" y2="${cursor}" stroke="${sectionBreak ? colors.muted : colors.rule}"${sectionBreak ? ' stroke-width="1.5"' : ""} />`);
+    const emphasised = row.kind === "all" || row.kind === "group";
+    parts.push(text(pad, cursor + 27, row.label, { "font-size": 15, "font-weight": emphasised ? 800 : 600, fill: colors.text }));
+    summaryMetricOrder.forEach((metric, column) => {
+      const { percent, change } = row.metrics[metric];
+      const x = columnRight(column);
+      const belowGoal = goal !== null && percent !== null && percent < goal;
+      parts.push(text(x - 62, cursor + 27, formatPercent(percent), { "font-size": 15, "font-weight": emphasised ? 800 : 600, fill: belowGoal ? colors.muted : colors.text, "text-anchor": "end" }));
+      const delta = change === null ? "—" : change === 0 ? "±0" : `${change > 0 ? "+" : "−"}${Math.abs(change).toFixed(1)}`;
+      const color = change === null || change === 0 ? colors.faint : change > 0 ? changeColors.up : changeColors.down;
+      parts.push(text(x, cursor + 27, delta, { "font-size": 13, "font-weight": 700, fill: color, "text-anchor": "end" }));
+    });
+    cursor += rowHeight;
+  });
+  parts.push(`<line x1="${pad}" x2="${width - pad}" y1="${cursor}" y2="${cursor}" stroke="${colors.rule}" />`);
+
+  // How to read this: plain-language notes for readers without QA Buddy.
+  const size = 14;
+  const lineHeight = 21;
+  const textWidthLimit = width - pad * 2;
+  cursor += 44;
+  parts.push(text(pad, cursor, options.about.title.toUpperCase(), { "font-size": 11, "font-weight": 800, "letter-spacing": 1.2, fill: colors.faint }));
+  cursor += 8;
+  for (const block of options.about.blocks) {
+    cursor += 10;
+    if (block.kind === "text") {
+      for (const line of wrap(block.text, size, textWidthLimit)) {
+        cursor += lineHeight;
+        parts.push(text(pad, cursor, line, { "font-size": size, fill: colors.muted }));
+      }
+      continue;
+    }
+    for (const item of block.items) {
+      // The term is bold and the rest follows it; continuation lines indent under the bullet.
+      const indent = 18;
+      const lines = wrap(`${item.term}: ${item.text}`, size, textWidthLimit - indent);
+      lines.forEach((line, index) => {
+        cursor += lineHeight;
+        if (index === 0) {
+          parts.push(text(pad, cursor, "•", { "font-size": size, fill: colors.faint }));
+          const rest = line.slice(item.term.length + 1);
+          parts.push(`<text x="${pad + indent}" y="${cursor.toFixed(1)}" font-size="${size}" fill="${colors.muted}"><tspan font-weight="800" fill="${colors.text}">${escapeXml(item.term)}:</tspan>${escapeXml(rest)}</text>`);
+        } else {
+          parts.push(text(pad + indent, cursor, line, { "font-size": size, fill: colors.muted }));
+        }
+      });
+    }
+  }
+
+  cursor += 40;
+  parts.push(`<line x1="${pad}" x2="${width - pad}" y1="${cursor - 20}" y2="${cursor - 20}" stroke="${colors.rule}" />`);
+  const notes = [`Generated ${longDate(options.generatedAt.toISOString())}`, "Completed runs only"];
+  parts.push(text(pad, cursor, `${notes.join(" · ")} · QA Buddy`, { "font-size": 12, fill: colors.faint }));
+  const height = cursor + pad;
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="${escapeXml(fontFamily)}">`,
+    `<title>${escapeXml(`${options.repositoryName} coverage summary · ${options.rangeLabel}`)}</title>`,
+    `<rect width="${width}" height="${height}" fill="${colors.background}" />`,
+    ...parts,
+    "</svg>"
+  ].join("\n");
+}
+
+export function exportFileName(repositoryName: string, subtitle: string, generatedAt: Date, extension: "svg" | "png" | "csv" | "json") {
   const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   return `${slug(`${repositoryName} ${subtitle}`)}-${generatedAt.toISOString().slice(0, 10)}.${extension}`;
 }
@@ -194,6 +313,11 @@ function download(blob: Blob, fileName: string) {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1_000);
+}
+
+/** Saves text such as CSV or JSON; CSV gets a byte-order mark so Excel reads it as UTF-8. */
+export function downloadText(contents: string, fileName: string, type: "text/csv" | "application/json") {
+  download(new Blob([type === "text/csv" ? "\uFEFF" : "", contents], { type: `${type};charset=utf-8` }), fileName);
 }
 
 export function downloadSvg(svg: string, fileName: string) {

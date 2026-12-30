@@ -7,3 +7,4 @@ export * from "./file-movement.js";
 export * from "./ticket-keys.js";
 export * from "./commit-attribution.js";
 export * from "./endpoint-suites.js";
+export * from "./coverage-summary.js";

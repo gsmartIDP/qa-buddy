@@ -1,6 +1,9 @@
 import { type Dispatch, type KeyboardEvent, type PointerEvent, type SetStateAction, useEffect, useRef, useState } from "react";
 import {
+  buildCoverageSummaryTable,
   buildCoverageTrend,
+  coverageSummaryCsv,
+  describeCoverageSummary,
   shortAppName,
   sliceTrend,
   type AppGroup,
@@ -10,7 +13,7 @@ import {
 } from "@qa-buddy/shared";
 import { api } from "../api";
 import { Icon } from "./Icon";
-import { buildTrendExportSvg, downloadPng, downloadSvg, exportFileName } from "./trend-export";
+import { buildSummaryExportSvg, buildTrendExportSvg, downloadPng, downloadSvg, downloadText, exportFileName } from "./trend-export";
 import { chartLayout, formatDelta, formatPercent, linePath, longDate, metricHeading, metricLabels, shortDate, summarizeTrend } from "./trend-model";
 
 export { formatDateRange, formatSpan } from "./trend-model";
@@ -204,7 +207,8 @@ export function CoverageTrends({
   includeAllTab = true,
   eyebrow = "Completed runs",
   title = "Coverage trend",
-  scopeLabel = "Application group"
+  scopeLabel = "Application group",
+  appDirectories
 }: {
   repositoryId: string;
   repositoryName?: string;
@@ -221,6 +225,8 @@ export function CoverageTrends({
   eyebrow?: string;
   title?: string;
   scopeLabel?: string;
+  /** App name to workspace folder, so the summary labels every app the same way. */
+  appDirectories?: Record<string, string>;
 }) {
   const [entries, setEntries] = useState<CoverageHistoryEntry[] | null>(null);
   const [error, setError] = useState("");
@@ -264,6 +270,34 @@ export function CoverageTrends({
       else await downloadPng(svg, exportFileName(repositoryName, subtitle, generatedAt, "png"));
     } catch (caught) {
       setExportError(caught instanceof Error ? caught.message : "Unable to export the chart");
+    }
+  };
+
+  /**
+   * Every row at once, whichever tab is open: the summary is the "where we are"
+   * view, so it ignores the chart's scope and metric and keeps only its range.
+   */
+  const exportSummary = async (format: "png" | "csv" | "json") => {
+    if (!entries) return;
+    setExportError("");
+    const generatedAt = new Date();
+    const rangeLabel = range.days === null ? "All history" : `Last ${range.label}`;
+    const table = buildCoverageSummaryTable(entries, {
+      since,
+      groups: includeAllTab ? groups : [],
+      includeAll: includeAllTab,
+      itemKind: includeAllTab ? "app" : "slice",
+      appDirectories
+    });
+    const fileName = exportFileName(repositoryName, `coverage summary ${rangeLabel}`, generatedAt, format);
+    try {
+      if (format === "csv") downloadText(coverageSummaryCsv(table), fileName, "text/csv");
+      else if (format === "json") {
+        const data = { repository: repositoryName, range: rangeLabel, goal, generatedAt: generatedAt.toISOString(), about: describeCoverageSummary(table, { goal }), ...table };
+        downloadText(`${JSON.stringify(data, null, 2)}\n`, fileName, "application/json");
+      } else await downloadPng(buildSummaryExportSvg({ repositoryName, rangeLabel, table, about: describeCoverageSummary(table, { goal }), goal, generatedAt }), fileName);
+    } catch (caught) {
+      setExportError(caught instanceof Error ? caught.message : "Unable to export the summary");
     }
   };
 
@@ -359,9 +393,21 @@ export function CoverageTrends({
             </details>
             <div className="trend-export" role="group" aria-label="Download chart">
               <Icon name="download" size={14} />
-              <span>Download</span>
+              <span>Chart</span>
               <button type="button" className="text-button" onClick={() => void exportChart("png")}>PNG</button>
               <button type="button" className="text-button" onClick={() => void exportChart("svg")}>SVG</button>
+            </div>
+            <div
+              className="trend-export"
+              role="group"
+              aria-label="Download summary"
+              title={`Where every ${includeAllTab ? "group and app" : "slice"} stands now, with each metric's change over the selected range`}
+            >
+              <Icon name="download" size={14} />
+              <span>Summary</span>
+              <button type="button" className="text-button" onClick={() => void exportSummary("png")}>PNG</button>
+              <button type="button" className="text-button" onClick={() => void exportSummary("csv")}>CSV</button>
+              <button type="button" className="text-button" onClick={() => void exportSummary("json")}>JSON</button>
             </div>
             </div>
             {exportError && <p className="inline-error" role="alert">{exportError}</p>}

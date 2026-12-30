@@ -29,10 +29,10 @@ const groups: AppGroup[] = [
   { id: "g-fe", repositoryId: "repo-1", name: "Frontend", appNames: ["@acme/web"], createdAt: "", updatedAt: "" }
 ];
 
-function renderTrends(entries: CoverageHistoryEntry[], goal: number | null = null) {
+function renderTrends(entries: CoverageHistoryEntry[], goal: number | null = null, appDirectories?: Record<string, string>) {
   const fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ entries }) }) as Response);
   vi.stubGlobal("fetch", fetchMock);
-  render(<CoverageTrends repositoryId="repo-1" groups={groups} refreshKey="run-2" goal={goal} />);
+  render(<CoverageTrends repositoryId="repo-1" groups={groups} refreshKey="run-2" goal={goal} appDirectories={appDirectories} />);
   return { fetchMock, user: userEvent.setup() };
 }
 
@@ -168,6 +168,58 @@ describe("CoverageTrends", () => {
     expect(blob.type).toContain("image/svg+xml");
     expect(await blob.text()).toContain("Branches · Frontend · All history");
     expect((click.mock.contexts[0] as HTMLAnchorElement).download).toMatch(/^repository-branches-frontend-all-history-\d{4}-\d{2}-\d{2}\.svg$/);
+    click.mockRestore();
+  });
+  it("downloads a summary of every group and app for the selected range as CSV", async () => {
+    const createObjectURL = vi.fn(() => "blob:summary");
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() }));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    const { user } = renderTrends(history, null, { "@acme/web": "apps/web", "@acme/api": "apps/api" });
+    await waitFor(() => expect(headline()).toBe("53.0%"));
+    // The open tab and metric do not narrow the summary.
+    await user.click(screen.getByRole("tab", { name: "Frontend" }));
+    await user.click(screen.getByRole("button", { name: "Lines" }));
+
+    const summary = screen.getByRole("group", { name: "Download summary" });
+    await user.click(within(summary).getByRole("button", { name: "CSV" }));
+    const blob = (createObjectURL.mock.calls[0] as unknown as [Blob])[0];
+    expect(blob.type).toContain("text/csv");
+    const rows = (await blob.text()).replace(/^\uFEFF/, "").split("\r\n");
+    expect(rows[0]).toMatch(/^App\/Area,Branches \(%\),Branches change since 2026-10-01 \(pts\),Functions/);
+    expect(rows.slice(1, 5)).toEqual([
+      "All apps,53,3,,,65,5,,",
+      "Frontend (group),46,6,,,60,10,,",
+      // api did not run again; carried forward, it shows no change rather than a blank.
+      "apps/api,60,0,,,70,0,,",
+      "apps/web,46,6,,,60,10,,"
+    ]);
+    expect((click.mock.contexts[0] as HTMLAnchorElement).download).toMatch(/^repository-coverage-summary-all-history-\d{4}-\d{2}-\d{2}\.csv$/);
+    click.mockRestore();
+  });
+
+  it("downloads the summary as JSON with the range and goal", async () => {
+    const createObjectURL = vi.fn(() => "blob:summary");
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() }));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    const { user } = renderTrends(history, 70);
+    await waitFor(() => expect(headline()).toBe("53.0%"));
+
+    await user.click(within(screen.getByRole("group", { name: "Download summary" })).getByRole("button", { name: "JSON" }));
+    const data = JSON.parse(await ((createObjectURL.mock.calls[0] as unknown as [Blob])[0]).text());
+    expect(data).toMatchObject({ range: "All history", goal: 70, since: "2026-10-01T12:00:00.000Z", until: "2026-10-02T12:00:00.000Z" });
+    expect(data.about.title).toBe("How to read this");
+    expect(data.about.blocks).toContainEqual({ kind: "list", items: [{ term: "Frontend", text: "web" }] });
+    expect(data.rows[0]).toEqual({
+      kind: "all",
+      name: "All apps",
+      label: "All apps",
+      metrics: {
+        branches: { percent: 53, change: 3 },
+        functions: { percent: null, change: null },
+        lines: { percent: 65, change: 5 },
+        statements: { percent: null, change: null }
+      }
+    });
     click.mockRestore();
   });
 });

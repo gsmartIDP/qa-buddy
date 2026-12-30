@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
 import { describe, expect, it } from "vitest";
-import { buildCoverageTrend, type CoverageHistoryEntry } from "@qa-buddy/shared";
-import { buildTrendExportSvg, escapeXml, exportFileName } from "./trend-export";
+import { buildCoverageSummaryTable, buildCoverageTrend, describeCoverageSummary, type CoverageHistoryEntry } from "@qa-buddy/shared";
+import { buildSummaryExportSvg, buildTrendExportSvg, escapeXml, exportFileName } from "./trend-export";
 import { summarizeTrend } from "./trend-model";
 
 function entry(runId: string, day: number, appName: string, branches: number): CoverageHistoryEntry {
@@ -70,3 +70,38 @@ describe("trend export", () => {
       .toBe("idplans-platform-branches-frontend-last-30-days-2026-10-13.png");
   });
 });
+
+describe("buildSummaryExportSvg", () => {
+  const history = [entry("r1", 1, "@acme/web", 40), entry("r1", 1, "@acme/api", 80), entry("r2", 2, "@acme/web", 46), entry("r3", 3, "@acme/api", 75)];
+  const table = buildCoverageSummaryTable(history, { since: null, groups: [{ name: "Frontend", appNames: ["@acme/web"] }], appDirectories: { "@acme/web": "apps/web", "@acme/api": "apps/api" } });
+  const svg = (goal: number | null) =>
+    buildSummaryExportSvg({
+      repositoryName: "Platform & Co",
+      rangeLabel: "Last 30 days",
+      table,
+      about: describeCoverageSummary(table, { goal }),
+      goal,
+      generatedAt: new Date("2026-10-04T12:00:00.000Z")
+    });
+
+  it("shows every row with folder labels, signed changes, and the range", () => {
+    const image = svg(null);
+    expect(image).toContain("Platform &amp; Co · Coverage summary");
+    expect(image).toMatch(/Last 30 days · change since Oct 1, 2026/);
+    for (const label of ["All apps", "Frontend (group)", ">apps/api<", ">apps/web<", "BRANCHES", "STATEMENTS"]) expect(image).toContain(label);
+    expect(image).toContain(">+6.0<");
+    expect(image).toContain(">−5.0<");
+    expect(image).not.toContain("below the");
+  });
+
+  it("adds the how-to-read notes, with bold terms and the goal when one is set", () => {
+    const image = svg(70);
+    expect(image).toContain("HOW TO READ THIS");
+    expect(image).toContain('<tspan font-weight="800" fill="#292832">Branches:</tspan>');
+    expect(image).toContain('<tspan font-weight="800" fill="#292832">Frontend:</tspan> web');
+    expect(image).toContain("Gray values are below the 70% goal.");
+    // Long paragraphs wrap rather than running off the image.
+    expect(Math.max(...[...image.matchAll(/>([^<]+)<\/text>/g)].map((match) => match[1]!.length))).toBeLessThan(160);
+  });
+});
+
