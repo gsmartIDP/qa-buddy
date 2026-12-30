@@ -555,7 +555,14 @@ export function RepositoryDetailPage() {
       </section>
 
       <MovementSummary repositoryId={repository.id} refreshKey={repository.latestCompletedRun?.id ?? null} />
-      <CoverageTrends repositoryId={repository.id} repositoryName={repository.name} groups={repository.appGroups} goal={repository.coverageGoal} refreshKey={repository.latestCompletedRun?.id ?? null} />
+      <CoverageTrends
+        repositoryId={repository.id}
+        repositoryName={repository.name}
+        groups={repository.appGroups}
+        goal={repository.coverageGoal}
+        refreshKey={repository.latestCompletedRun?.id ?? null}
+        appDirectories={Object.fromEntries(repository.selectableApps.map((app) => [app.name, app.workingDirectory]))}
+      />
 
       {repository.latestRun && (
         <section className="panel detail-section">

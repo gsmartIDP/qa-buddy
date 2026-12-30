@@ -221,6 +221,10 @@ Coverage percentage identifies lines that never executed, not behaviour that was
 
 When a repository has slices, a **Slice** filter narrows the list to one slice's backend files. Slice pages link here with the filter already applied. **CSV** and **JSON** links download every file matching the current filters; see [Exporting files](#exporting-files).
 
+## Sharing where coverage stands
+
+Under the coverage trend chart, **Chart** downloads the chart as PNG or SVG. **Summary** downloads a table for someone without QA Buddy, as a PNG image, CSV, or JSON. It has one row for all apps, one per app group, and one per app, each with branches, functions, lines, and statements. Every metric also shows its change in percentage points since the first run in the selected range (30 days, 90 days, or All). The summary always includes every group and app, whichever tab and metric the chart shows. Its numbers are the chart's own: totals are weighted by size, and an app that did not run in the latest run keeps its last value. On the Slices page the summary lists each slice, with no combined row. The image and JSON include a short "How to read this" note for readers new to the data. It explains the metrics, what the overall and group rows combine (listing each group's apps), and, for slices, what a slice is and why slices can't be added up. The CSV stays plain data.
+
 ## Known bugs
 
 Tests written to fail until a bug is fixed (Vitest `it.fails`, Jest `it.failing`, Playwright `test.fail`) are reported as passed by their runners, so run totals count them as passes and nothing else shows how many there are. Open **Known bugs** from the repository page to see them across every app.
